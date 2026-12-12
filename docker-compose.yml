@@ -1,0 +1,16 @@
+services:
+  serialguard:
+    build: .
+    container_name: serial-guard-mcp
+    ports:
+      - "3456:3456"
+    environment:
+      - NODE_ENV=production
+      - PORT=3456
+      # Optional: set DEEPSEEK_API_KEY so public demo visitors get live LLM reasoning without bringing a key
+      # - DEEPSEEK_API_KEY=sk-...
+      # Optional: set SERIAL_GUARD_TOKEN to protect remote /mcp writes
+      # - SERIAL_GUARD_TOKEN=your-secret-token
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

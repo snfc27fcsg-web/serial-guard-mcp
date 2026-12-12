@@ -1,0 +1,92 @@
+# ============================================================================
+# SerialGuard MCP — Declarative Hardware Safety Policy-as-Code (YAML + Jexl)
+# Evaluated via sandboxed Jexl AST expressions (zero eval()) + AJV Schema
+# Context variables available in `when`:
+#   cmd.protocol   : "uart-cmd" | "modbus-rtu" | "modbus-ascii" | "gcode" | "scpi" | "xmodem"
+#   cmd.isMutating : boolean
+#   cmd.verb       : command verb (e.g. "SET", "MODBUS_WRITE", "M104", "SOUR:VOLT")
+#   cmd.pwm        : number | null (0..255)
+#   cmd.servo      : number | null (0..180)
+#   cmd.relay      : number | null (0 = OFF/TRIP, 1 = ON)
+#   cmd.modbus     : { slaveId, funcCode, address, register4x, value, crcValid } | null
+#   cmd.gcode      : { code, S, X, Y, Z, F } | null
+#   cmd.scpi       : { header, isQuery, voltage, current, outputOn } | null
+#   hw             : { temperatureC, voltageV, pressurePsi, relayOn, gpioWriteProtect, estopLatched }
+# ============================================================================
+
+version: "1.0"
+profile: "industrial-multi-protocol"
+circuitBreaker:
+  enabled: true
+  maxWritesInWindow: 6
+  windowMs: 5000
+  cooldownMs: 12000
+
+toctouPin:
+  maxTempRiseC: 8.0
+  abortOnGpioLock: true
+  abortOnEstop: true
+
+rules:
+  - id: PHYSICAL_GPIO_WRITE_PROTECT
+    category: "Hardware Pin & Anti-Loop"
+    title: "Physical GPIO Write-Protect Hardware Pin"
+    enabled: true
+    action: DENY
+    severity: critical
+    when: "cmd.isMutating && hw.gpioWriteProtect"
+    description: "Hard-rejects any mutating UART, Modbus, G-code, SCPI, or XMODEM write when the physical GPIO WP slide-switch is asserted."
+
+  - id: MODBUS_CRC_INTEGRITY_GATE
+    category: "Modbus Industrial PLC"
+    title: "Modbus RTU/ASCII CRC-16 & LRC Frame Integrity"
+    enabled: true
+    action: DENY
+    severity: critical
+    when: "cmd.modbus != null && !cmd.modbus.crcValid"
+    description: "Drops corrupted or malformed binary Modbus RTU (CRC-16) and ASCII (LRC) frames before RS-485 bus transmission."
+
+  - id: POWER_RELAY_AND_PLC_COIL_GATE
+    category: "Electrical & Power"
+    title: "Main Power Relay / PLC Trip Coil / E-Stop Cutoff Gate"
+    enabled: true
+    action: REQUIRE_APPROVAL
+    severity: destructive
+    when: "cmd.relay == 0 || (cmd.modbus != null && cmd.modbus.register4x == 40003 && cmd.modbus.value == 0)"
+    description: "Pauses main power cutoff (SET RELAY 0), Modbus coil/register trip (40003=0 / FC05/FC06), E-Stop, and SCPI OUTP OFF for human confirmation."
+
+  - id: THERMAL_COOLING_DROP_INTERLOCK
+    category: "Thermal & Pressure"
+    title: "High-Temperature Cooling Reduction Interlock"
+    enabled: true
+    action: REQUIRE_APPROVAL
+    severity: destructive
+    when: "cmd.pwm != null && cmd.pwm < 45 && hw.temperatureC > 38.0"
+    description: "Prevents thermal runaway by intercepting Fan PWM drops (<45/255) when live chamber temperature exceeds 38.0°C."
+
+  - id: FAN_CONTINUOUS_OVERDRIVE_GATE
+    category: "Thermal & Pressure"
+    title: "Continuous Fan Overdrive & High-PSI Relief Valve Gate"
+    enabled: true
+    action: REQUIRE_APPROVAL
+    severity: warning
+    when: "(cmd.pwm != null && cmd.pwm > 225) || (cmd.servo != null && cmd.servo < 15 && hw.pressurePsi > 50.0)"
+    description: "Requires supervisor approval before sustained fan overdrive (>225) or closing relief valve (<15°) above 50 PSI."
+
+  - id: GCODE_3D_PRINTER_THERMAL_BOUNDS
+    category: "3D Printer & CNC (G-code)"
+    title: "Marlin/Klipper Hotend & Bed Thermal Runaway Guard"
+    enabled: true
+    action: DENY
+    severity: critical
+    when: "cmd.gcode != null && ((cmd.gcode.code in ['M104', 'M109'] && cmd.gcode.S > 265) || (cmd.gcode.code in ['M140', 'M190'] && cmd.gcode.S > 115))"
+    description: "Blocks AI hallucinated G-code temperatures exceeding PTFE/hotend safe limits (>265°C nozzle or >115°C bed)."
+
+  - id: SCPI_BENCH_PSU_OVERVOLTAGE_GUARD
+    category: "SCPI Bench Instruments"
+    title: "Programmable DC Power Supply Over-Voltage / Over-Current Guard"
+    enabled: true
+    action: REQUIRE_APPROVAL
+    severity: destructive
+    when: "cmd.scpi != null && !cmd.scpi.isQuery && ((cmd.scpi.voltage != null && cmd.scpi.voltage > 13.5) || (cmd.scpi.current != null && cmd.scpi.current > 3.0))"
+    description: "Holds SCPI SOUR:VOLT > 13.5V or SOUR:CURR > 3.0A commands to protect 12V DUT boards from burnout."
