@@ -29,3 +29,23 @@ SerialGuard MCP stands on the shoulders of the following open-source projects:
 7. **@xterm/xterm** (`https://github.com/xtermjs/xterm.js`)
    - License: MIT License
    - Usage: Live bidirectional UART RX/TX terminal emulator over WebSocket.
+
+8. **FUXA Web-Based Process Visualization SCADA/HMI** (`https://github.com/frangoteam/FUXA`)
+   - License: MIT License (Copyright (c) Frango Team)
+   - Components Adapted: ISA-101 / ISA-5.1 industrial vector P&ID centrifugal pump (`proceng-pumpcentri1`) and rotary screw chiller compressor (`proceng-compscrew`) SVG mimic geometry (`ScadaPidMimicPanel.tsx`).
+
+9. **modbus-serial** (`https://github.com/yaacov/node-modbus-serial`)
+   - License: ISC License (Copyright (c) Yaacov Zamir)
+   - Usage: IEEE Modbus TCP Plant Server (`ServerTCP`) and industrial PLC polling/write engine (`ModbusRTU`).
+
+10. **Aedes & MQTT.js** (`https://github.com/moscajs/aedes`, `https://github.com/mqttjs/MQTT.js`)
+    - License: MIT License
+    - Usage: Embedded industrial IIoT MQTT v3.1.1/v5 broker and telemetry subscriber/bridge (`fieldbus-runtime.ts`).
+
+11. **prom-client & OpenTelemetry JS SDK** (`https://github.com/siimon/prom-client`, `https://github.com/open-telemetry/opentelemetry-js`)
+    - License: Apache License 2.0
+    - Usage: CNCF OpenMetrics `/metrics` industrial gauges/counters and OTLP distributed HTTP/Express tracing.
+
+12. **@asteasolutions/zod-to-openapi & Scalar API Reference** (`https://github.com/asteasolutions/zod-to-openapi`)
+    - License: MIT License
+    - Usage: Single-source-of-truth OpenAPI 3.1 schema generation (`/openapi.json`) and interactive `/docs` explorer.

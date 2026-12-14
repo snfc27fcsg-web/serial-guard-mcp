@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "serial-guard.fullname" . }}
+  labels:
+    app.kubernetes.io/name: serial-guard-mcp
+spec:
+  selector:
+    app.kubernetes.io/name: serial-guard-mcp
+  ports:
+    - name: http
+      port: {{ .Values.service.httpPort }}
+      targetPort: http
+    - name: modbus-tcp
+      port: {{ .Values.service.modbusTcpPort }}
+      targetPort: modbus-tcp
+    - name: mqtt
+      port: {{ .Values.service.mqttPort }}
+      targetPort: mqtt

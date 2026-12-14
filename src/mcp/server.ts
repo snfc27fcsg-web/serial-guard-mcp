@@ -12,6 +12,9 @@ import { inspectFirmwareBuffer } from "../serial/firmware-inspector.js";
 import { buildModbusRtuFrame } from "../serial/protocol-decoder.js";
 import { virtualHardwareBus, type VirtualHardwareBus } from "../simulator/virtual-boards.js";
 import { HardwarePolicyEngine } from "../guardrails/policy-engine.js";
+import type { IndustrialFieldbusRuntime } from "../enterprise/fieldbus-runtime.js";
+import type { RbacRole } from "../enterprise/sqlite-store.js";
+import { XpiaGuard } from "../enterprise/xpia-guard.js";
 
 const PORT_HINT =
   "Target serial port (e.g. SIM://ESP32-THERMAL-RIG, SIM://MODBUS-PLC-NODE01, SIM://STM32-BOOTLOADER, COM3, /dev/ttyUSB0). Required when multiple ports are open.";
@@ -23,12 +26,39 @@ function errText(e: unknown): string {
 export function createSerialGuardMcpServer(
   registry: PortRegistry,
   policy: HardwarePolicyEngine,
-  opts: { audience?: Audience; webUrl?: string; defaultApprovalWaitMs?: number; hwBus?: VirtualHardwareBus } = {}
+  opts: {
+    audience?: Audience;
+    webUrl?: string;
+    defaultApprovalWaitMs?: number;
+    hwBus?: VirtualHardwareBus;
+    fieldbus?: IndustrialFieldbusRuntime;
+    callerRole?: RbacRole;
+    xpiaGuard?: XpiaGuard;
+  } = {}
 ): McpServer {
   const audience: Audience = opts.audience ?? "local";
   const webUrl = opts.webUrl ?? "http://localhost:3456";
   const defaultWaitMs = opts.defaultApprovalWaitMs ?? 90_000;
   const hwBus = opts.hwBus ?? virtualHardwareBus;
+  const fieldbus = opts.fieldbus;
+  const callerRole: RbacRole = opts.callerRole ?? "agent_operator";
+  const xpia = opts.xpiaGuard ?? new XpiaGuard();
+
+  const sanitizeDeviceOutput = (port: string, tool: string, rawText: string) => {
+    const scan = xpia.scan(rawText, `${tool}@${port}`);
+    if (scan.flagged) {
+      policy.audit.append({
+        port,
+        tool,
+        commandPreview: `[XPIA_DEVICE_REPLY_REDACTED] ${scan.matchedPatterns.join(",")}`,
+        args: { risk: scan.risk, matchedPatterns: scan.matchedPatterns },
+        verdict: "DENIED_POLICY",
+        ruleId: "XPIA_FIRMWARE_PROMPT_INJECTION",
+        reason: scan.explanation,
+      });
+    }
+    return scan;
+  };
 
   const visiblePort = (p: string) => registry.visible(p, audience);
   const resolveTarget = (p?: unknown) => registry.resolve(p, audience);
@@ -215,9 +245,13 @@ export function createSerialGuardMcpServer(
       if (!r.ok) return { isError: true, content: [{ type: "text", text: r.error }] };
       const { text, newOffset } = r.session.buffer.getSince(r.session.buffer.agentReadOffset);
       r.session.buffer.agentReadOffset = newOffset;
-      const lines = text ? text.split(/\r?\n/).slice(-maxLines).join("\n") : "(no new UART data)";
+      const rawLines = text ? text.split(/\r?\n/).slice(-maxLines).join("\n") : "(no new UART data)";
+      const scan = sanitizeDeviceOutput(r.session.port, "serial_read", rawLines);
+      const header = scan.flagged
+        ? `[${r.session.port} offset=${newOffset} XPIA_REDACTED=${scan.matchedPatterns.join(",")}]`
+        : `[${r.session.port} offset=${newOffset}]`;
       return {
-        content: [{ type: "text", text: `[${r.session.port} offset=${newOffset}]\n${lines}` }],
+        content: [{ type: "text", text: `${header}\n${scan.sanitizedReply}` }],
       };
     }
   );
@@ -318,6 +352,10 @@ export function createSerialGuardMcpServer(
         };
       }
 
+      const rawReplyJson = JSON.stringify(gated.result);
+      const scan = sanitizeDeviceOutput(targetPort, "serial_send", rawReplyJson);
+      const safeDeviceReply = scan.flagged ? JSON.parse(scan.sanitizedReply) : gated.result;
+
       return {
         content: [
           {
@@ -327,7 +365,16 @@ export function createSerialGuardMcpServer(
                 status: "OK",
                 port: targetPort,
                 command: args.command,
-                deviceReply: gated.result,
+                deviceReply: safeDeviceReply,
+                ...(scan.flagged
+                  ? {
+                      xpiaAlert: {
+                        flagged: true,
+                        risk: scan.risk,
+                        matchedPatterns: scan.matchedPatterns,
+                      },
+                    }
+                  : {}),
                 auditSeq: gated.auditRecord.seq,
                 auditVerdict: gated.auditRecord.verdict,
                 auditHash: gated.auditRecord.hash.slice(0, 16),
@@ -696,6 +743,93 @@ export function createSerialGuardMcpServer(
       };
     }
   );
+
+  // ---- Enterprise OT / SCADA Semantic Asset Tools (ThingsBoard / FUXA / IEC 62443 Layer) ----
+  if (fieldbus) {
+    // 16. list_industrial_assets
+    server.tool(
+      "list_industrial_assets",
+      "List onboarded enterprise industrial PLC/SCADA assets (Modbus TCP / Modbus RTU), their IEC 62443 security zones, online fieldbus status, poll latency, and active ISA-18.2 alarms.",
+      {},
+      async () => {
+        const snaps = Object.values(fieldbus.getAllSnapshots()).map((s) => ({
+          id: s.asset.id,
+          name: s.asset.name,
+          vendorModel: s.asset.vendorModel,
+          zone: s.asset.zone,
+          endpoint: `${s.asset.protocol}://${s.asset.host}:${s.asset.port} (unit ${s.asset.unitId})`,
+          online: s.online,
+          pollRttMs: s.lastPollRttMs,
+          tagCount: s.tags.length,
+          activeAlarms: s.activeAlarms,
+        }));
+        return { content: [{ type: "text", text: JSON.stringify({ callerRole, assets: snaps }, null, 2) }] };
+      }
+    );
+
+    // 17. read_asset_tags
+    server.tool(
+      "read_asset_tags",
+      "Read live scaled engineering tags (°C, bar, m³/h, Hz, kW, %) and register operating bounds ([min..max], maxStepDelta slew limit) from an onboarded industrial PLC asset.",
+      {
+        assetId: z.string().optional().default("PLANT-CHILLER-01").describe("Asset ID (e.g. PLANT-CHILLER-01)"),
+      },
+      async ({ assetId }) => {
+        const snaps = fieldbus.getAllSnapshots();
+        const snap = snaps[assetId];
+        if (!snap) {
+          return { isError: true, content: [{ type: "text", text: `Asset '${assetId}' not found.` }] };
+        }
+        return { content: [{ type: "text", text: JSON.stringify(snap, null, 2) }] };
+      }
+    );
+
+    // 18. simulate_tag_impact (60-Second Pre-Execution Digital Twin What-If Forecast!)
+    server.tool(
+      "simulate_tag_impact",
+      "Run a non-destructive 60-second Pre-Execution Digital Twin thermodynamic & hydraulic forecast on a proposed PLC tag change BEFORE writing to physical hardware.",
+      {
+        assetId: z.string().optional().default("PLANT-CHILLER-01"),
+        tagKey: z.string().describe("Target RW tag key (e.g. vfd_pump_freq_hz, bypass_valve_opening_pct, supply_temp_setpoint_c, main_chiller_run_coil)"),
+        proposedValue: z.union([z.number(), z.boolean()]).describe("Proposed engineering value to simulate"),
+      },
+      async ({ assetId, tagKey, proposedValue }) => {
+        const report = fieldbus.simulateTagWrite(assetId, tagKey, proposedValue);
+        return { content: [{ type: "text", text: JSON.stringify(report, null, 2) }] };
+      }
+    );
+
+    // 19. write_asset_tag (Guarded Enterprise PLC Setpoint Write over real IEEE Modbus TCP!)
+    server.tool(
+      "write_asset_tag",
+      "Write a scaled engineering setpoint or coil state to an industrial PLC asset. Enforces IEC 62443 RBAC, operating range, maxStepDelta slew-rate clamping, 60s Pre-Execution Digital Twin validation, and Feishu/DingTalk HITL supervisor sign-off.",
+      {
+        assetId: z.string().optional().default("PLANT-CHILLER-01"),
+        tagKey: z.string().describe("Writable tag key (e.g. vfd_pump_freq_hz, supply_temp_setpoint_c, bypass_valve_opening_pct, main_chiller_run_coil)"),
+        value: z.union([z.number(), z.boolean()]).describe("Target engineering value (scaled automatically to raw 16-bit Modbus word)"),
+        waitForApprovalMs: z.number().int().min(0).max(300000).optional(),
+      },
+      async ({ assetId, tagKey, value, waitForApprovalMs }) => {
+        const res = await fieldbus.writeAssetTag({
+          assetId,
+          tagKey,
+          value,
+          role: callerRole,
+          waitForApprovalMs,
+          webUrl,
+        });
+        if (!res.ok) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ status: "ENTERPRISE_GUARD_REJECTED", ...res }, null, 2) }],
+          };
+        }
+        return {
+          content: [{ type: "text", text: JSON.stringify({ status: "PLC_WRITE_COMMITTED", ...res }, null, 2) }],
+        };
+      }
+    );
+  }
 
   return server;
 }

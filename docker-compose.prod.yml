@@ -1,0 +1,28 @@
+# ============================================================================
+# SerialGuard MCP — 生产最小部署（仅核心服务，不含 Prometheus/Grafana）
+# 快速启动：docker compose -f docker-compose.prod.yml up -d
+# 完整监控栈：docker compose --profile observability up -d --build
+# ============================================================================
+
+services:
+  serialguard:
+    build: .
+    container_name: serial-guard-mcp
+    restart: unless-stopped
+    ports:
+      - "3456:3456"     # 控制平面 + MCP (HTTP)
+      - "15502:15502"   # Modbus TCP PLC 桥接
+      - "1883:1883"     # 内嵌 MQTT broker
+    environment:
+      NODE_ENV: production
+      PORT: "3456"
+      LOG_LEVEL: info
+      LOG_PRETTY: "false"
+      TRUST_PROXY: "false"
+      # 部署到非 loopback 网络时，务必设置访问 token：
+      # SERIAL_GUARD_TOKEN: 强随机口令
+    volumes:
+      - serialguard-data:/app/data
+
+volumes:
+  serialguard-data:

@@ -1,0 +1,15 @@
+apiVersion: v2
+name: serial-guard-mcp
+description: Enterprise AI-Agent OT Hardware Firewall & SCADA Control Plane
+type: application
+version: 0.1.0
+appVersion: "3.0.0"
+maintainers:
+  - name: SerialGuard Maintainers
+icon: https://raw.githubusercontent.com/serialguard/brand/main/logo.svg
+keywords:
+  - mcp
+  - ot
+  - scada
+  - modbus
+  - industrial-ai

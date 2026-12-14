@@ -1,0 +1,44 @@
+# Default values for serial-guard-mcp.
+
+image:
+  repository: ghcr.io/serialguard/serial-guard-mcp
+  tag: "3.0.0"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 80
+
+service:
+  httpPort: 3456
+  modbusTcpPort: 15502
+  mqttPort: 1883
+
+secret:
+  # If masterToken is empty, a random one will be generated; or set externally.
+  masterToken: ""
+
+resources:
+  requests: { cpu: "200m", memory: "256Mi" }
+  limits: { cpu: "1", memory: "1Gi" }
+
+persistence:
+  enabled: true
+  size: 2Gi
+  storageClass: ""
+
+otel:
+  exporterOtlpEndpoint: ""
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+ingress:
+  enabled: false
+  className: nginx
+  host: serialguard.local

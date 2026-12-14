@@ -1,5 +1,5 @@
 import React from "react";
-import { ShieldCheck, ShieldX, Link2, Bug, RotateCcw } from "lucide-react";
+import { ShieldCheck, ShieldX, Link2, Bug, RotateCcw, Download } from "lucide-react";
 import type { AuditChainRecord, ChainVerificationReport } from "../types";
 
 interface Props {
@@ -58,6 +58,14 @@ export function AuditChainPanel({ records, integrity, stats, zh, onVerify, onTam
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/api/audit/export.csv"
+            download="serialguard-iec62443-audit.csv"
+            className="flex items-center gap-1 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1 font-mono text-xs font-semibold text-emerald-300 hover:bg-emerald-900/50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {zh ? "导出 IEC 62443 CSV" : "Export IEC 62443 CSV"}
+          </a>
           <button
             type="button"
             onClick={() => void onVerify()}

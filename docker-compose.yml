@@ -1,16 +1,66 @@
+# ============================================================================
+# SerialGuard MCP — Full Enterprise Observability Stack
+# Bring-up:  app + Prometheus + Grafana + optional otel-collector
+# Quick start:  docker compose --profile observability up -d --build
+# ============================================================================
+
 services:
   serialguard:
     build: .
     container_name: serial-guard-mcp
     ports:
       - "3456:3456"
+      - "15502:15502"   # Modbus TCP PLC bridge
+      - "1883:1883"     # Embedded Aedes MQTT broker
     environment:
       - NODE_ENV=production
       - PORT=3456
-      # Optional: set DEEPSEEK_API_KEY so public demo visitors get live LLM reasoning without bringing a key
+      - LOG_LEVEL=info
+      - LOG_PRETTY=false
+      - TRUST_PROXY=true
+      # - SERIAL_GUARD_TOKEN=replace-with-strong-secret
       # - DEEPSEEK_API_KEY=sk-...
-      # Optional: set SERIAL_GUARD_TOKEN to protect remote /mcp writes
-      # - SERIAL_GUARD_TOKEN=your-secret-token
+      # - SENTRY_DSN=https://xxx@xxx.ingest.sentry.io/xxx
     volumes:
-      - ./data:/app/data
+      - serialguard-data:/app/data
     restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_started
+        required: false
+
+  # ---- CNCF Prometheus scrapes /metrics every 10s ----
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: serialguard-prometheus
+    profiles: ["observability"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=15d"
+    restart: unless-stopped
+
+  # ---- Grafana ships pre-provisioned OT/SCADA dashboards ----
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: serialguard-grafana
+    profiles: ["observability"]
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    restart: unless-stopped
+
+volumes:
+  serialguard-data:
+  prometheus-data:
+  grafana-data:
