@@ -233,13 +233,113 @@ registry.registerPath({
   responses: { 200: { description: "GraphDiff end-state report" }, 404: { description: "trace not found" } },
 });
 
+registry.registerPath({
+  method: "get",
+  path: "/api/auth/whoami",
+  tags: ["Auth"],
+  summary: "Inspect current authenticated RBAC role, key name, and allowedZones scope",
+  responses: { 200: { description: "caller identity" }, 401: { description: "unauthorized" } },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/proxy/upstreams",
+  tags: ["MCP Proxy"],
+  summary: "List mounted external Stdio / Streamable HTTP MCP upstreams and discovered tools",
+  responses: { 200: { description: "upstream list" }, 401: { description: "unauthorized" } },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/proxy/upstreams",
+  tags: ["MCP Proxy"],
+  summary: "Mount and connect an external Stdio or Streamable HTTP MCP server",
+  requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+  responses: { 200: { description: "upstream status" }, 403: { description: "RBAC forbidden" } },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/proxy/upstreams/{id}/invoke",
+  tags: ["MCP Proxy"],
+  summary: "Invoke a mounted upstream MCP tool through SerialGuard policy, RBAC zone scope, and XPIA guard",
+  requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+  responses: { 200: { description: "tool result" }, 403: { description: "zone scope denied" }, 422: { description: "guardrail blocked" } },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/proxy/traffic",
+  tags: ["MCP Proxy"],
+  summary: "Query SQLite-persisted Wireshark-style MCP proxy traffic events",
+  responses: { 200: { description: "traffic events" }, 401: { description: "unauthorized" } },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/manuals",
+  tags: ["Hardware RAG"],
+  summary: "List uploaded PDF/Markdown hardware datasheets & PLC manuals indexed in SQLite FTS5",
+  responses: { 200: { description: "manual list" }, 401: { description: "unauthorized" } },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/manuals/upload",
+  tags: ["Hardware RAG"],
+  summary: "Upload base64 PDF/Markdown/TXT hardware manual into SQLite FTS5 BM25 index",
+  requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+  responses: { 200: { description: "indexed manual" }, 400: { description: "invalid payload" } },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/manuals/search",
+  tags: ["Hardware RAG"],
+  summary: "Search indexed hardware manuals using FTS5 BM25 + CJK hybrid retrieval",
+  requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+  responses: { 200: { description: "search hits" } },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/policies/revisions",
+  tags: ["Policies"],
+  summary: "List historical YAML policy revisions stored in SQLite WAL",
+  responses: { 200: { description: "policy revisions" } },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/policies/revisions/{id}/rollback",
+  tags: ["Policies"],
+  summary: "Rollback active guardrail policy YAML to a previous revision",
+  responses: { 200: { description: "rolled back" }, 404: { description: "revision not found" } },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/approvals/{id}/callback",
+  tags: ["HITL"],
+  summary: "Cryptographically signed 1-click out-of-band approval/denial callback for Feishu/DingTalk/Slack",
+  responses: { 200: { description: "HTML confirmation page" }, 403: { description: "invalid token" } },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/reports/executive",
+  tags: ["Compliance"],
+  summary: "Generate Executive Compliance & Risk Posture Report (JSON or ?format=html)",
+  responses: { 200: { description: "executive report" }, 401: { description: "unauthorized" } },
+});
+
 export function buildOpenApiDocument(baseUrl: string): ReturnType<OpenApiGeneratorV31["generateDocument"]> {
   const generator = new OpenApiGeneratorV31(registry.definitions);
   return generator.generateDocument({
     openapi: "3.1.0",
     info: {
       title: "SerialGuard MCP — Enterprise OT Firewall API",
-      version: "3.0.0",
+      version: "4.0.0",
       description: "Hardware-semantic AI Agent firewall & SCADA control plane. Bearer token = scoped RBAC key (sgk_*) or master SERIAL_GUARD_TOKEN.",
     },
     servers: [{ url: baseUrl }],

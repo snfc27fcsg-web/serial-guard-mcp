@@ -460,3 +460,20 @@ export interface OverviewResponse {
     integrity: ChainVerificationReport;
   };
 }
+
+export interface WhoAmIResponse {
+  authenticated: boolean;
+  role: RbacRole;
+  keyName: string;
+  allowedZones: string[];
+  authMode: "api_key" | "master_token" | "loopback" | "open_dev";
+  masterTokenConfigured: boolean;
+}
+
+export interface PolicyRevisionRecord {
+  id: number;
+  ts: string;
+  authorRole: string;
+  note: string;
+  yamlContent: string;
+}

@@ -64,7 +64,13 @@ export class UpstreamMcpProxyManager {
   private readonly maxTraffic = 200;
   private trafficListeners = new Set<(ev: TrafficEvent) => void>();
 
-  constructor(private readonly store: EnterpriseSqliteStore) {}
+  constructor(private readonly store: EnterpriseSqliteStore) {
+    try {
+      this.trafficLog = this.store.listTrafficLog(this.maxTraffic).reverse();
+    } catch {
+      this.trafficLog = [];
+    }
+  }
 
   onTraffic(cb: (ev: TrafficEvent) => void): () => void {
     this.trafficListeners.add(cb);
@@ -82,6 +88,11 @@ export class UpstreamMcpProxyManager {
     this.trafficLog.push(ev);
     if (this.trafficLog.length > this.maxTraffic) {
       this.trafficLog.shift();
+    }
+    try {
+      this.store.appendTrafficLog(ev);
+    } catch {
+      /* ignore persistence error if db closed during shutdown */
     }
     for (const cb of this.trafficListeners) {
       try {

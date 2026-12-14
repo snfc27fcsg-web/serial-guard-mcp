@@ -846,6 +846,32 @@ export class HardwarePolicyEngine {
     return req;
   }
 
+  /** Cryptographically signed out-of-band approval/denial callback (Feishu/DingTalk/Slack) */
+  decideWithToken(
+    id: string,
+    token: string,
+    approved: boolean,
+    operatorNote?: string
+  ): { ok: boolean; reason?: string; request?: PendingApprovalRequest } {
+    const req = this.requests.get(id);
+    if (!req) {
+      return { ok: false, reason: "Approval request not found" };
+    }
+    if (req.status !== "pending") {
+      return { ok: false, reason: `Approval request already ${req.status}`, request: req };
+    }
+    const expected = Buffer.from(req.approvalToken || "", "utf-8");
+    const actual = Buffer.from(token || "", "utf-8");
+    if (expected.length === 0 || expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+      return { ok: false, reason: "Invalid or forged cryptographic approval token" };
+    }
+    const updated = this.decide(id, approved, operatorNote ?? "Signed out-of-band callback");
+    if (!updated) {
+      return { ok: false, reason: "Failed to transition pending approval" };
+    }
+    return { ok: true, request: updated };
+  }
+
   getPending(): PendingApprovalRequest[] {
     const now = Date.now();
     const list: PendingApprovalRequest[] = [];

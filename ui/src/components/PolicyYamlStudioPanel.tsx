@@ -1,39 +1,60 @@
-import React, { useEffect, useState } from "react";
-import { Sliders, Save, FlaskConical, CheckCircle2, AlertTriangle } from "lucide-react";
-import type { PolicyRuleMeta } from "../types";
+import React, { useCallback, useEffect, useState } from "react";
+import { Sliders, Save, FlaskConical, CheckCircle2, AlertTriangle, History, RotateCcw } from "lucide-react";
+import type { PolicyRevisionRecord, PolicyRuleMeta } from "../types";
 
 interface Props {
   activePort: string;
   sandboxId: string;
   rules: PolicyRuleMeta[];
   zh: boolean;
+  apiFetch?: (url: string, init?: RequestInit) => Promise<Response>;
   onPoliciesSaved: () => Promise<void>;
 }
 
-export function PolicyYamlStudioPanel({ activePort, sandboxId, rules, zh, onPoliciesSaved }: Props) {
+export function PolicyYamlStudioPanel({ activePort, sandboxId, rules, zh, apiFetch, onPoliciesSaved }: Props) {
   const [yamlText, setYamlText] = useState("");
   const [saveError, setSaveError] = useState<string[] | null>(null);
   const [savedOk, setSavedOk] = useState(false);
+  const [revisions, setRevisions] = useState<PolicyRevisionRecord[]>([]);
 
   const [testCmd, setTestCmd] = useState("M104 S310");
   const [dryResult, setDryResult] = useState<Record<string, unknown> | null>(null);
 
+  const reqFetch = useCallback(
+    (url: string, init: RequestInit = {}) => {
+      if (apiFetch) return apiFetch(url, init);
+      const headers = new Headers(init.headers || {});
+      headers.set("x-sandbox-session", sandboxId);
+      return fetch(url, { ...init, headers });
+    },
+    [apiFetch, sandboxId]
+  );
+
+  const loadYamlAndRevisions = useCallback(async () => {
+    const [yamlRes, revRes] = await Promise.all([
+      reqFetch("/api/policies/yaml"),
+      reqFetch("/api/policies/revisions"),
+    ]);
+    if (yamlRes.ok) {
+      const data = await yamlRes.json();
+      setYamlText(data.yaml || "");
+    }
+    if (revRes.ok) {
+      const revData = await revRes.json();
+      setRevisions(revData.revisions || []);
+    }
+  }, [reqFetch]);
+
   useEffect(() => {
-    void (async () => {
-      const res = await fetch("/api/policies/yaml", { headers: { "x-sandbox-session": sandboxId } });
-      if (res.ok) {
-        const data = await res.json();
-        setYamlText(data.yaml || "");
-      }
-    })();
-  }, [sandboxId]);
+    void loadYamlAndRevisions();
+  }, [loadYamlAndRevisions]);
 
   const handleSaveYaml = async () => {
     setSaveError(null);
     setSavedOk(false);
-    const res = await fetch("/api/policies/yaml", {
+    const res = await reqFetch("/api/policies/yaml", {
       method: "PUT",
-      headers: { "Content-Type": "application/json", "x-sandbox-session": sandboxId },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ yaml: yamlText }),
     });
     const data = await res.json();
@@ -42,15 +63,25 @@ export function PolicyYamlStudioPanel({ activePort, sandboxId, rules, zh, onPoli
       return;
     }
     setSavedOk(true);
+    await loadYamlAndRevisions();
     await onPoliciesSaved();
+  };
+
+  const handleRollback = async (revId: number) => {
+    const res = await reqFetch(`/api/policies/revisions/${revId}/rollback`, { method: "POST" });
+    if (res.ok) {
+      setSavedOk(true);
+      await loadYamlAndRevisions();
+      await onPoliciesSaved();
+    }
   };
 
   const runDryTest = async (cmdOverride?: string) => {
     const command = cmdOverride ?? testCmd;
     setTestCmd(command);
-    const res = await fetch("/api/policies/dry-run", {
+    const res = await reqFetch("/api/policies/dry-run", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-sandbox-session": sandboxId },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ port: activePort, command, yaml: yamlText }),
     });
     const data = await res.json();
@@ -168,6 +199,32 @@ export function PolicyYamlStudioPanel({ activePort, sandboxId, rules, zh, onPoli
               ? "无需修改任何 TypeScript 源码：企业接入新设备（如激光切割机、程控电源、PLC）只需编写 YAML + Jexl 表达式即可下发安全策略。"
               : "Zero code changes required to onboard new industrial hardware protocols."}
           </div>
+
+          {revisions.length > 0 && (
+            <div className="mt-3 rounded-lg border border-zinc-800 bg-[#090c10] p-2.5 font-mono text-[11px]">
+              <div className="mb-1.5 flex items-center gap-1.5 text-slate-300">
+                <History className="h-3.5 w-3.5 text-cyan-400" />
+                <span className="font-bold">{zh ? "策略版本历史与一键回滚" : "Policy Revisions & Rollback"}</span>
+              </div>
+              <div className="max-h-28 space-y-1 overflow-y-auto">
+                {revisions.slice(0, 6).map((rev) => (
+                  <div key={rev.id} className="flex items-center justify-between gap-2 rounded bg-zinc-900/70 px-2 py-1">
+                    <span className="truncate text-zinc-300">
+                      #{rev.id} · {rev.authorRole} · {rev.note}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleRollback(rev.id)}
+                      className="flex shrink-0 items-center gap-1 rounded border border-cyan-500/40 bg-cyan-950/40 px-2 py-0.5 text-[10px] text-cyan-200 hover:bg-cyan-900/50"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      {zh ? "回滚" : "Rollback"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

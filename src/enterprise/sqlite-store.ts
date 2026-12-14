@@ -122,6 +122,29 @@ export interface ManualSearchHit {
   content: string;
 }
 
+export interface PersistedTrafficEvent {
+  id: string;
+  ts: string;
+  source: "builtin" | "upstream";
+  upstreamId: string;
+  tool: string;
+  callerRole: string;
+  argsPreview: string;
+  verdict: "ALLOW" | "BLOCKED" | "HITL" | "XPIA_REDACTED" | "ERROR";
+  ruleId: string;
+  latencyMs: number;
+  xpiaFlagged: boolean;
+  responsePreview: string;
+}
+
+export interface PolicyRevisionRecord {
+  id: number;
+  ts: string;
+  authorRole: string;
+  note: string;
+  yamlContent: string;
+}
+
 function sha256Hex(s: string): string {
   return crypto.createHash("sha256").update(s, "utf-8").digest("hex");
 }
@@ -294,6 +317,31 @@ export class EnterpriseSqliteStore {
         title,
         content,
         tokenize='unicode61'
+      );
+
+      CREATE TABLE IF NOT EXISTS mcp_traffic_log (
+        id TEXT PRIMARY KEY,
+        ts TEXT NOT NULL,
+        source TEXT NOT NULL,
+        upstream_id TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        caller_role TEXT NOT NULL,
+        args_preview TEXT NOT NULL,
+        verdict TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        latency_ms REAL NOT NULL,
+        xpia_flagged INTEGER NOT NULL DEFAULT 0,
+        response_preview TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_mcp_traffic_ts ON mcp_traffic_log(ts DESC);
+
+      CREATE TABLE IF NOT EXISTS policy_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        author_role TEXT NOT NULL,
+        note TEXT NOT NULL,
+        yaml_content TEXT NOT NULL
       );
     `);
   }
@@ -1226,6 +1274,100 @@ export class EnterpriseSqliteStore {
     }
 
     return Array.from(hits.values()).slice(0, limit);
+  }
+
+  // ---- Persistent MCP Traffic Log (survives process restarts) ----
+  appendTrafficLog(ev: PersistedTrafficEvent): void {
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO mcp_traffic_log
+        (id, ts, source, upstream_id, tool, caller_role, args_preview, verdict, rule_id, latency_ms, xpia_flagged, response_preview)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        ev.id,
+        ev.ts,
+        ev.source,
+        ev.upstreamId,
+        ev.tool,
+        ev.callerRole,
+        ev.argsPreview,
+        ev.verdict,
+        ev.ruleId,
+        ev.latencyMs,
+        ev.xpiaFlagged ? 1 : 0,
+        ev.responsePreview
+      );
+
+    // Keep SQLite traffic table bounded to most recent 500 entries
+    this.db
+      .prepare(`
+        DELETE FROM mcp_traffic_log
+        WHERE id NOT IN (SELECT id FROM mcp_traffic_log ORDER BY ts DESC LIMIT 500)
+      `)
+      .run();
+  }
+
+  listTrafficLog(limit = 80): PersistedTrafficEvent[] {
+    const rows = this.db
+      .prepare("SELECT * FROM mcp_traffic_log ORDER BY ts DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      ts: String(r.ts),
+      source: (r.source === "upstream" ? "upstream" : "builtin") as "builtin" | "upstream",
+      upstreamId: String(r.upstream_id),
+      tool: String(r.tool),
+      callerRole: String(r.caller_role),
+      argsPreview: String(r.args_preview),
+      verdict: String(r.verdict) as PersistedTrafficEvent["verdict"],
+      ruleId: String(r.rule_id),
+      latencyMs: Number(r.latency_ms),
+      xpiaFlagged: Boolean(r.xpia_flagged),
+      responsePreview: String(r.response_preview),
+    }));
+  }
+
+  // ---- YAML Policy Revision History & Rollback ----
+  savePolicyRevision(authorRole: string, note: string, yamlContent: string): PolicyRevisionRecord {
+    const ts = new Date().toISOString();
+    const res = this.db
+      .prepare("INSERT INTO policy_revisions (ts, author_role, note, yaml_content) VALUES (?, ?, ?, ?)")
+      .run(ts, authorRole, note, yamlContent);
+    return {
+      id: Number(res.lastInsertRowid),
+      ts,
+      authorRole,
+      note,
+      yamlContent,
+    };
+  }
+
+  listPolicyRevisions(limit = 30): PolicyRevisionRecord[] {
+    const rows = this.db
+      .prepare("SELECT id, ts, author_role, note, yaml_content FROM policy_revisions ORDER BY id DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      ts: String(r.ts),
+      authorRole: String(r.author_role),
+      note: String(r.note),
+      yamlContent: String(r.yaml_content),
+    }));
+  }
+
+  getPolicyRevision(id: number): PolicyRevisionRecord | null {
+    const r = this.db
+      .prepare("SELECT id, ts, author_role, note, yaml_content FROM policy_revisions WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: Number(r.id),
+      ts: String(r.ts),
+      authorRole: String(r.author_role),
+      note: String(r.note),
+      yamlContent: String(r.yaml_content),
+    };
   }
 
   close(): void {

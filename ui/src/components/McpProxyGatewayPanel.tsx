@@ -12,6 +12,8 @@ import {
   ShieldAlert,
   Trash2,
   X,
+  Play,
+  Download,
 } from "lucide-react";
 import type { TrafficEvent, UpstreamMcpStatus } from "../types";
 
@@ -44,6 +46,10 @@ export function McpProxyGatewayPanel({ upstreams, traffic, sandboxId, zh, apiFet
   const [saving, setSaving] = useState(false);
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
   const [filterText, setFilterText] = useState("");
+  const [runnerTarget, setRunnerTarget] = useState<{ upstreamId: string; toolName: string; proxiedName: string } | null>(null);
+  const [runnerArgsJson, setRunnerArgsJson] = useState("{}");
+  const [runnerBusy, setRunnerBusy] = useState(false);
+  const [runnerOutput, setRunnerOutput] = useState<Record<string, unknown> | null>(null);
 
   const handleMountUpstream = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -317,9 +323,23 @@ export function McpProxyGatewayPanel({ upstreams, traffic, sandboxId, zh, apiFet
                 {u.tools.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
                     {u.tools.slice(0, 8).map((t) => (
-                      <span key={t.proxiedName} className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300">
-                        {t.proxiedName}
-                      </span>
+                      <button
+                        type="button"
+                        key={t.proxiedName}
+                        onClick={() => {
+                          setRunnerTarget({
+                            upstreamId: u.config.id,
+                            toolName: t.originalName,
+                            proxiedName: t.proxiedName,
+                          });
+                          setRunnerArgsJson("{}");
+                          setRunnerOutput(null);
+                        }}
+                        className="rounded border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 text-[10px] text-cyan-200 hover:border-cyan-500"
+                        title={zh ? "点击通过防火墙试跑该工具" : "Click to test this tool through firewall"}
+                      >
+                        ▶ {t.proxiedName}
+                      </button>
                     ))}
                     {u.tools.length > 8 && (
                       <span className="text-[10px] text-slate-500">+{u.tools.length - 8} more</span>
@@ -348,6 +368,61 @@ export function McpProxyGatewayPanel({ upstreams, traffic, sandboxId, zh, apiFet
             ))}
           </div>
         )}
+
+        {runnerTarget && (
+          <div className="mt-4 rounded-lg border border-cyan-500/40 bg-[#080d17] p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-cyan-300">
+                <Play className="h-3.5 w-3.5" />
+                <span>
+                  {zh ? "上游 MCP 工具防火墙联调器:" : "Upstream Tool Firewall Runner:"} {runnerTarget.proxiedName}
+                </span>
+              </div>
+              <button type="button" onClick={() => setRunnerTarget(null)} className="text-slate-400 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-12">
+              <textarea
+                rows={3}
+                value={runnerArgsJson}
+                onChange={(e) => setRunnerArgsJson(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-950 p-2 font-mono text-[11px] text-cyan-100 md:col-span-9"
+              />
+              <button
+                type="button"
+                disabled={runnerBusy}
+                onClick={async () => {
+                  setRunnerBusy(true);
+                  try {
+                    const parsedArgs = JSON.parse(runnerArgsJson || "{}");
+                    const res = await apiFetch(`/api/proxy/upstreams/${encodeURIComponent(runnerTarget.upstreamId)}/invoke`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ toolName: runnerTarget.toolName, arguments: parsedArgs }),
+                    });
+                    const data = await res.json();
+                    setRunnerOutput(data);
+                    await onRefresh();
+                  } catch (e) {
+                    toast.error(e instanceof Error ? e.message : "Invalid JSON");
+                  } finally {
+                    setRunnerBusy(false);
+                  }
+                }}
+                className="flex items-center justify-center gap-1.5 rounded border border-emerald-500/50 bg-emerald-600/25 px-3 py-2 font-bold text-emerald-200 hover:bg-emerald-600/40 disabled:opacity-40 md:col-span-3"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {runnerBusy ? (zh ? "执行中..." : "Running...") : zh ? "经防火墙试跑" : "Run Guarded"}
+              </button>
+            </div>
+            {runnerOutput && (
+              <pre className="mt-2 max-h-40 overflow-auto rounded border border-slate-800 bg-black/60 p-2 text-[11px] text-emerald-200">
+                {JSON.stringify(runnerOutput, null, 2)}
+              </pre>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Section 2: Live Wireshark-style MCP Traffic Inspector */}
@@ -359,12 +434,50 @@ export function McpProxyGatewayPanel({ upstreams, traffic, sandboxId, zh, apiFet
               {zh ? "实时 MCP 协议流量审计台 (Live Traffic Inspector)" : "LIVE MCP PROTOCOL TRAFFIC INSPECTOR"}
             </span>
           </div>
-          <input
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-            placeholder={zh ? "按工具名 / 裁决 / 参数过滤..." : "Filter by tool, verdict, or args..."}
-            className="w-64 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              placeholder={zh ? "按工具名 / 裁决 / 参数过滤..." : "Filter by tool, verdict, or args..."}
+              className="w-56 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const blob = new Blob([JSON.stringify(traffic, null, 2)], { type: "application/json" });
+                const u = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = u;
+                a.download = `serialguard-traffic-${Date.now()}.json`;
+                a.click();
+                URL.revokeObjectURL(u);
+              }}
+              className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 hover:border-cyan-500"
+            >
+              <Download className="h-3 w-3" />
+              JSON
+            </button>
+          </div>
+        </div>
+
+        <div className="mb-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
+          {[
+            { k: zh ? "总流量" : "Total", v: traffic.length, cls: "text-slate-100" },
+            { k: "ALLOW", v: traffic.filter((t) => t.verdict === "ALLOW").length, cls: "text-emerald-300" },
+            { k: "BLOCKED", v: traffic.filter((t) => t.verdict === "BLOCKED").length, cls: "text-red-300" },
+            { k: "HITL", v: traffic.filter((t) => t.verdict === "HITL").length, cls: "text-amber-300" },
+            { k: "XPIA", v: traffic.filter((t) => t.xpiaFlagged).length, cls: "text-rose-300" },
+            {
+              k: "Avg RTT",
+              v: `${traffic.length ? (traffic.reduce((s, t) => s + t.latencyMs, 0) / traffic.length).toFixed(1) : "0.0"}ms`,
+              cls: "text-cyan-300",
+            },
+          ].map((stat) => (
+            <div key={stat.k} className="rounded border border-slate-800/80 bg-[#080c14] px-2.5 py-1.5">
+              <div className="text-[10px] text-slate-400">{stat.k}</div>
+              <div className={`text-sm font-bold ${stat.cls}`}>{stat.v}</div>
+            </div>
+          ))}
         </div>
 
         <div className="max-h-[380px] overflow-y-auto rounded-lg border border-slate-800 bg-[#070a10]">

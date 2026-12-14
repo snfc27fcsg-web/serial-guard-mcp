@@ -526,6 +526,109 @@ USART1_CR1 (0x4001100C): Bit 13 UE (USART enable), Bit 3 TE (Transmitter enable)
     });
     assert.ok(!ragZh.isError);
     assert.match(ragZh.content[0].text, /13\.5V/);
+
+    // =========================================================================
+    // STAGE 10: 4-Role Enterprise Hardening (Zone RBAC, Rollback, Callback, Runner, Report)
+    // =========================================================================
+    const verData = await (await fetch(`${baseUrl}/version`)).json();
+    assert.match(verData.version, /4\.0\.0/);
+    assert.equal(verData.mcpTools, 21);
+    const oapiData = await (await fetch(`${baseUrl}/openapi.json`)).json();
+    assert.equal(oapiData.info.version, "4.0.0");
+    assert.ok(oapiData.paths["/api/reports/executive"]);
+
+    // Zone-scoped RBAC API key: allowedZones=['Zone-A'] cannot invoke ext_sql or Zone-B asset
+    const issuedZoneKey = await (
+      await fetch(`${baseUrl}/api/enterprise/rbac/keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "zone-a-bot", role: "agent_operator", allowedZones: ["Zone-A"] }),
+      })
+    ).json();
+    assert.ok(issuedZoneKey.rawKey.startsWith("sgk_"));
+
+    const whoamiRes = await (
+      await fetch(`${baseUrl}/api/auth/whoami`, {
+        headers: { Authorization: `Bearer ${issuedZoneKey.rawKey}` },
+      })
+    ).json();
+    assert.equal(whoamiRes.role, "agent_operator");
+    assert.deepEqual(whoamiRes.allowedZones, ["Zone-A"]);
+
+    const zoneDeniedRes = await fetch(`${baseUrl}/api/proxy/upstreams/ext_sql/invoke`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${issuedZoneKey.rawKey}`,
+      },
+      body: JSON.stringify({ toolName: "echo_device", arguments: { payload: "hi" } }),
+    });
+    assert.equal(zoneDeniedRes.status, 403);
+    const zoneDeniedJson = await zoneDeniedRes.json();
+    assert.equal(zoneDeniedJson.ruleId, "IEC62443_ZONE_SCOPE_DENIED");
+
+    // UI Upstream Tool Runner (authorized default operator)
+    const runnerAllow = await (
+      await fetch(`${baseUrl}/api/proxy/upstreams/ext_sql/invoke`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toolName: "echo_device", arguments: { payload: "runner_ok" } }),
+      })
+    ).json();
+    assert.equal(runnerAllow.ok, true);
+    assert.equal(runnerAllow.verdict, "ALLOW");
+    assert.match(runnerAllow.result, /runner_ok/);
+
+    // Policy Revision History & 1-Click Rollback
+    const curYamlObj = await (await fetch(`${baseUrl}/api/policies/yaml`)).json();
+    const saveRevRes = await (
+      await fetch(`${baseUrl}/api/policies/yaml`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ yaml: curYamlObj.yaml + "\n# test-rev-marker\n", note: "E2E test marker" }),
+      })
+    ).json();
+    assert.equal(saveRevRes.ok, true);
+    assert.ok(saveRevRes.revision?.id >= 2);
+    const revList = await (await fetch(`${baseUrl}/api/policies/revisions`)).json();
+    assert.ok(revList.revisions.length >= 2);
+    const baselineRev = revList.revisions[revList.revisions.length - 1];
+    const rbRes = await (
+      await fetch(`${baseUrl}/api/policies/revisions/${baselineRev.id}/rollback`, { method: "POST" })
+    ).json();
+    assert.equal(rbRes.ok, true);
+    const afterRbYaml = await (await fetch(`${baseUrl}/api/policies/yaml`)).json();
+    assert.ok(!afterRbYaml.yaml.includes("# test-rev-marker"));
+
+    // Cryptographically signed 1-click out-of-band approval callback
+    const pendingCall = client.callTool({
+      name: "serial_send",
+      arguments: { port: "SIM://ESP32-THERMAL-RIG", command: "SET RELAY 0", waitForApprovalMs: 15000 },
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const ovPending = await (await fetch(`${baseUrl}/api/overview`)).json();
+    const pendingReq = ovPending.approvals.pending[0];
+    assert.ok(pendingReq?.id && pendingReq?.approvalToken);
+
+    const forgedCb = await fetch(`${baseUrl}/api/approvals/${pendingReq.id}/callback?token=forged_bad_token&decision=approve`);
+    assert.equal(forgedCb.status, 403);
+
+    const validCb = await fetch(
+      `${baseUrl}/api/approvals/${pendingReq.id}/callback?token=${encodeURIComponent(pendingReq.approvalToken)}&decision=approve`
+    );
+    assert.equal(validCb.status, 200);
+    assert.match(await validCb.text(), /HITL Approved/);
+    const approvedCallOut = await pendingCall;
+    assert.ok(!approvedCallOut.isError);
+
+    // Executive Compliance & Risk Report (JSON + HTML)
+    const execJson = await (await fetch(`${baseUrl}/api/reports/executive`)).json();
+    assert.equal(execJson.version, "4.0.0");
+    assert.equal(execJson.auditChain.integrityValid, true);
+    assert.ok(execJson.mcpGateway.trafficSampleSize >= 3);
+    const execHtmlRes = await fetch(`${baseUrl}/api/reports/executive?format=html`);
+    assert.equal(execHtmlRes.status, 200);
+    assert.match(await execHtmlRes.text(), /SerialGuard v4\.0/);
   } finally {
     await transport.close();
     await client.close();

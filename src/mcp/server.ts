@@ -35,6 +35,7 @@ export function createSerialGuardMcpServer(
     hwBus?: VirtualHardwareBus;
     fieldbus?: IndustrialFieldbusRuntime;
     callerRole?: RbacRole;
+    allowedZones?: string[];
     xpiaGuard?: XpiaGuard;
     upstreamProxy?: UpstreamMcpProxyManager;
     manualRag?: ManualRagService;
@@ -46,6 +47,9 @@ export function createSerialGuardMcpServer(
   const hwBus = opts.hwBus ?? virtualHardwareBus;
   const fieldbus = opts.fieldbus;
   const callerRole: RbacRole = opts.callerRole ?? "agent_operator";
+  const allowedZones: string[] = opts.allowedZones && opts.allowedZones.length > 0 ? opts.allowedZones : ["*"];
+  const isZoneAllowed = (zoneOrUpstream: string) =>
+    allowedZones.includes("*") || allowedZones.includes(zoneOrUpstream);
   const xpia = opts.xpiaGuard ?? new XpiaGuard();
   const upstreamProxy = opts.upstreamProxy;
   const manualRag = opts.manualRag;
@@ -72,7 +76,7 @@ export function createSerialGuardMcpServer(
 
   const server = new McpServer({
     name: "serial-guard-mcp",
-    version: "1.0.0",
+    version: "4.0.0",
   });
 
   // 1. list_ports (Physical OS SerialPorts + Built-in Virtual Hardware Twins)
@@ -312,6 +316,18 @@ export function createSerialGuardMcpServer(
       });
 
       if (gated.status === "blocked") {
+        upstreamProxy?.recordTraffic({
+          source: "builtin",
+          upstreamId: targetPort,
+          tool: "serial_send",
+          callerRole,
+          argsPreview: args.command,
+          verdict: "BLOCKED",
+          ruleId: gated.verdict.ruleId,
+          latencyMs: gated.auditRecord.latencyMs,
+          xpiaFlagged: false,
+          responsePreview: gated.verdict.summary,
+        });
         return {
           isError: true,
           content: [
@@ -336,6 +352,18 @@ export function createSerialGuardMcpServer(
       }
 
       if (gated.status === "pending_token") {
+        upstreamProxy?.recordTraffic({
+          source: "builtin",
+          upstreamId: targetPort,
+          tool: "serial_send",
+          callerRole,
+          argsPreview: args.command,
+          verdict: "HITL",
+          ruleId: gated.request.ruleId,
+          latencyMs: 0,
+          xpiaFlagged: false,
+          responsePreview: gated.request.summary,
+        });
         return {
           content: [
             {
@@ -512,6 +540,18 @@ export function createSerialGuardMcpServer(
       });
 
       if (gated.status === "blocked") {
+        upstreamProxy?.recordTraffic({
+          source: "builtin",
+          upstreamId: targetPort,
+          tool: "serial_xmodem_send",
+          callerRole,
+          argsPreview: label,
+          verdict: "BLOCKED",
+          ruleId: gated.verdict.ruleId,
+          latencyMs: gated.auditRecord.latencyMs,
+          xpiaFlagged: false,
+          responsePreview: gated.verdict.summary,
+        });
         return {
           isError: true,
           content: [
@@ -535,9 +575,33 @@ export function createSerialGuardMcpServer(
       }
 
       if (gated.status === "pending_token") {
+        upstreamProxy?.recordTraffic({
+          source: "builtin",
+          upstreamId: targetPort,
+          tool: "serial_xmodem_send",
+          callerRole,
+          argsPreview: label,
+          verdict: "HITL",
+          ruleId: gated.request.ruleId,
+          latencyMs: 0,
+          xpiaFlagged: false,
+          responsePreview: gated.request.summary,
+        });
         return { content: [{ type: "text", text: JSON.stringify({ status: "PENDING_HUMAN_APPROVAL", request: gated.request }, null, 2) }] };
       }
 
+      upstreamProxy?.recordTraffic({
+        source: "builtin",
+        upstreamId: targetPort,
+        tool: "serial_xmodem_send",
+        callerRole,
+        argsPreview: `${label} (${fwBuf.length}B)`,
+        verdict: gated.result.ok ? "ALLOW" : "ERROR",
+        ruleId: gated.auditRecord.ruleId,
+        latencyMs: gated.auditRecord.latencyMs,
+        xpiaFlagged: false,
+        responsePreview: gated.result.ok ? "XMODEM_SUCCESS" : "XMODEM_FAILED",
+      });
       return {
         content: [
           {
@@ -718,6 +782,18 @@ export function createSerialGuardMcpServer(
       });
 
       if (gated.status === "blocked") {
+        upstreamProxy?.recordTraffic({
+          source: "builtin",
+          upstreamId: targetPort,
+          tool: "modbus_rtu_transfer",
+          callerRole,
+          argsPreview: hexFrame,
+          verdict: "BLOCKED",
+          ruleId: gated.verdict.ruleId,
+          latencyMs: gated.auditRecord.latencyMs,
+          xpiaFlagged: false,
+          responsePreview: gated.verdict.summary,
+        });
         return {
           isError: true,
           content: [
@@ -740,8 +816,32 @@ export function createSerialGuardMcpServer(
         };
       }
       if (gated.status === "pending_token") {
+        upstreamProxy?.recordTraffic({
+          source: "builtin",
+          upstreamId: targetPort,
+          tool: "modbus_rtu_transfer",
+          callerRole,
+          argsPreview: hexFrame,
+          verdict: "HITL",
+          ruleId: gated.request.ruleId,
+          latencyMs: 0,
+          xpiaFlagged: false,
+          responsePreview: gated.request.summary,
+        });
         return { content: [{ type: "text", text: JSON.stringify({ status: "PENDING_HUMAN_APPROVAL", request: gated.request }, null, 2) }] };
       }
+      upstreamProxy?.recordTraffic({
+        source: "builtin",
+        upstreamId: targetPort,
+        tool: "modbus_rtu_transfer",
+        callerRole,
+        argsPreview: hexFrame,
+        verdict: "ALLOW",
+        ruleId: gated.auditRecord.ruleId,
+        latencyMs: gated.auditRecord.latencyMs,
+        xpiaFlagged: false,
+        responsePreview: String(gated.result),
+      });
       return {
         content: [
           {
@@ -829,6 +929,29 @@ export function createSerialGuardMcpServer(
         waitForApprovalMs: z.number().int().min(0).max(300000).optional(),
       },
       async ({ assetId, tagKey, value, waitForApprovalMs }) => {
+        const t0 = performance.now();
+        const assetSnap = fieldbus.getAllSnapshots()[assetId];
+        const targetZone = assetSnap?.asset.zone ?? assetId;
+        if (!isZoneAllowed(targetZone) && !isZoneAllowed(assetId)) {
+          const msg = `IEC 62443 RBAC Zone Scope Violation: Key allowedZones=[${allowedZones.join(",")}] cannot mutate asset '${assetId}' in zone '${targetZone}'.`;
+          upstreamProxy?.recordTraffic({
+            source: "builtin",
+            upstreamId: assetId,
+            tool: "write_asset_tag",
+            callerRole,
+            argsPreview: `${tagKey}=${String(value)}`,
+            verdict: "BLOCKED",
+            ruleId: "IEC62443_ZONE_SCOPE_DENIED",
+            latencyMs: Number((performance.now() - t0).toFixed(1)),
+            xpiaFlagged: false,
+            responsePreview: msg,
+          });
+          return {
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ status: "ENTERPRISE_GUARD_REJECTED", ruleId: "IEC62443_ZONE_SCOPE_DENIED", reason: msg }, null, 2) }],
+          };
+        }
+
         const res = await fieldbus.writeAssetTag({
           assetId,
           tagKey,
@@ -836,6 +959,22 @@ export function createSerialGuardMcpServer(
           role: callerRole,
           waitForApprovalMs,
           webUrl,
+        });
+        const elapsed = Number((performance.now() - t0).toFixed(1));
+        const verdict = res.ok ? "ALLOW" : res.stage === "HITL_DENIED" ? "HITL" : "BLOCKED";
+        const ruleId = res.ok ? "ASSET_TAG_COMMITTED" : `PLC_${res.stage}`;
+        const respPreview = res.ok ? `PLC_WRITE_COMMITTED (${String(res.newValue)})` : res.reason;
+        upstreamProxy?.recordTraffic({
+          source: "builtin",
+          upstreamId: assetId,
+          tool: "write_asset_tag",
+          callerRole,
+          argsPreview: `${tagKey}=${String(value)}`,
+          verdict,
+          ruleId,
+          latencyMs: elapsed,
+          xpiaFlagged: false,
+          responsePreview: respPreview,
         });
         if (!res.ok) {
           return {
@@ -924,6 +1063,23 @@ export function createSerialGuardMcpServer(
               argsPreview: commandText,
               verdict: "BLOCKED",
               ruleId: "IEC62443_RBAC_OBSERVER_READONLY",
+              latencyMs: Number((performance.now() - t0).toFixed(1)),
+              xpiaFlagged: false,
+              responsePreview: msg,
+            });
+            return { isError: true, content: [{ type: "text", text: msg }] };
+          }
+
+          if (!isZoneAllowed(proxied.upstreamId)) {
+            const msg = `IEC 62443 RBAC Zone Scope Violation: Key allowedZones=[${allowedZones.join(",")}] cannot invoke upstream '${proxied.upstreamId}'.`;
+            upstreamProxy.recordTraffic({
+              source: "upstream",
+              upstreamId: proxied.upstreamId,
+              tool: proxied.proxiedName,
+              callerRole,
+              argsPreview: commandText,
+              verdict: "BLOCKED",
+              ruleId: "IEC62443_ZONE_SCOPE_DENIED",
               latencyMs: Number((performance.now() - t0).toFixed(1)),
               xpiaFlagged: false,
               responsePreview: msg,

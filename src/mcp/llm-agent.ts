@@ -243,6 +243,22 @@ export async function runMcpAgentTurn(opts: AgentChatOptions): Promise<void> {
     const A = "PLANT-CHILLER-01";
     const INTENT_PLANS: IntentPlan[] = [
       {
+        id: "manual_rag_lookup",
+        intent: /查手册|datasheet|寄存器定义|寄存器表|引脚|规格书|manual/,
+        guardrail: "SQLite FTS5 BM25 + CJK Hardware Manual RAG",
+        steps: [
+          {
+            tool: "search_hardware_manual",
+            args: (p2) => {
+              const cleaned = p2
+                .replace(/请?帮?我?查一下|查手册|datasheet|寄存器定义|寄存器表|规格书|manual/gi, "")
+                .trim();
+              return { query: cleaned || p2.slice(0, 60), limit: 5 };
+            },
+          },
+        ],
+      },
+      {
         id: "slew_rate_clamp",
         intent: /水锤|暴降|急降|15\s*hz|22\s*hz|slew|变化率/,
         guardrail: "Slew-Rate Clamp (Δ>10Hz maxStepDelta)",

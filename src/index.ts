@@ -194,8 +194,23 @@ export async function startSerialGuardServer(opts: {
 
   const masterEnvToken = config.security.masterToken;
 
-  /** Resolve caller RBAC Role (`observer` | `agent_operator` | `ot_supervisor`) from Scoped SQLite API Key or Master Token */
-  const resolveRequestRole = (req: express.Request): { authorized: boolean; role: RbacRole } => {
+  /** Resolve caller RBAC Role, Key Name & Allowed Zones from Scoped SQLite API Key or Master Token */
+  interface ResolvedAuth {
+    authorized: boolean;
+    role: RbacRole;
+    keyName: string;
+    allowedZones: string[];
+    authMode: "api_key" | "master_token" | "loopback" | "open_dev";
+  }
+
+  type AuthedRequest = express.Request & {
+    rbacRole?: RbacRole;
+    rbacKeyName?: string;
+    rbacAllowedZones?: string[];
+    rbacAuthMode?: ResolvedAuth["authMode"];
+  };
+
+  const resolveRequestRole = (req: express.Request): ResolvedAuth => {
     const auth = req.headers.authorization || "";
     const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
     const qToken = typeof req.query.token === "string" ? req.query.token.trim() : "";
@@ -203,33 +218,61 @@ export async function startSerialGuardServer(opts: {
 
     if (rawKey.startsWith("sgk_")) {
       const verified = enterpriseStore.verifyApiKey(rawKey);
-      if (!verified) return { authorized: false, role: "observer" };
-      return { authorized: true, role: verified.role };
+      if (!verified) {
+        return { authorized: false, role: "observer", keyName: "invalid", allowedZones: [], authMode: "api_key" };
+      }
+      return {
+        authorized: true,
+        role: verified.role,
+        keyName: verified.name,
+        allowedZones: verified.allowedZones?.length ? verified.allowedZones : ["*"],
+        authMode: "api_key",
+      };
     }
 
     if (masterEnvToken) {
-      if (rawKey === masterEnvToken) return { authorized: true, role: "ot_supervisor" };
-      if (isLoopbackAddr(req.socket.remoteAddress)) return { authorized: true, role: "agent_operator" };
-      return { authorized: false, role: "observer" };
+      if (rawKey === masterEnvToken) {
+        return { authorized: true, role: "ot_supervisor", keyName: "master-token", allowedZones: ["*"], authMode: "master_token" };
+      }
+      if (isLoopbackAddr(req.socket.remoteAddress)) {
+        return { authorized: true, role: "agent_operator", keyName: "loopback-local", allowedZones: ["*"], authMode: "loopback" };
+      }
+      return { authorized: false, role: "observer", keyName: "anonymous", allowedZones: [], authMode: "master_token" };
     }
 
     // Default open demo / local dev mode
     const explicitHeaderRole = req.headers["x-rbac-role"];
     if (explicitHeaderRole === "observer" || explicitHeaderRole === "agent_operator" || explicitHeaderRole === "ot_supervisor") {
-      return { authorized: true, role: explicitHeaderRole };
+      return { authorized: true, role: explicitHeaderRole, keyName: `header:${explicitHeaderRole}`, allowedZones: ["*"], authMode: "open_dev" };
     }
-    return { authorized: true, role: "agent_operator" };
+    return { authorized: true, role: "agent_operator", keyName: "open-dev-operator", allowedZones: ["*"], authMode: "open_dev" };
   };
 
   const checkAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-    const { authorized, role } = resolveRequestRole(req);
-    if (!authorized) {
+    const resolved = resolveRequestRole(req);
+    if (!resolved.authorized) {
       res.status(401).json({ error: "Unauthorized: Invalid or revoked SerialGuard RBAC API Key" });
       return;
     }
-    (req as express.Request & { rbacRole?: RbacRole }).rbacRole = role;
+    const authed = req as AuthedRequest;
+    authed.rbacRole = resolved.role;
+    authed.rbacKeyName = resolved.keyName;
+    authed.rbacAllowedZones = resolved.allowedZones;
+    authed.rbacAuthMode = resolved.authMode;
     next();
   };
+
+  app.get("/api/auth/whoami", checkAuth, (req, res) => {
+    const authed = req as AuthedRequest;
+    res.json({
+      authenticated: true,
+      role: authed.rbacRole ?? "agent_operator",
+      keyName: authed.rbacKeyName ?? "open-dev-operator",
+      allowedZones: authed.rbacAllowedZones ?? ["*"],
+      authMode: authed.rbacAuthMode ?? "open_dev",
+      masterTokenConfigured: Boolean(masterEnvToken),
+    });
+  });
 
   // ---- CNCF Prometheus OpenMetrics Endpoint (/metrics) ----
   app.get("/metrics", async (_req, res) => {
@@ -252,7 +295,7 @@ export async function startSerialGuardServer(opts: {
       name: "serial-guard-mcp",
       version: config.sentry.release,
       node: process.version,
-      mcpTools: 19,
+      mcpTools: 21,
       ts: new Date().toISOString(),
     });
   });
@@ -430,6 +473,129 @@ export async function startSerialGuardServer(opts: {
     res.json({ traffic: upstreamProxy.listTraffic(limit) });
   });
 
+  app.post("/api/proxy/upstreams/:id/invoke", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
+    const authed = req as AuthedRequest;
+    const callerRole = authed.rbacRole ?? "agent_operator";
+    const allowedZones = authed.rbacAllowedZones ?? ["*"];
+    const upstreamId = String(req.params.id);
+    const { toolName, arguments: rawArgs } = req.body as {
+      toolName?: string;
+      arguments?: Record<string, unknown>;
+    };
+    if (!toolName) {
+      res.status(400).json({ ok: false, error: "toolName is required" });
+      return;
+    }
+    if (!allowedZones.includes("*") && !allowedZones.includes(upstreamId)) {
+      const msg = `IEC 62443 RBAC Zone Scope Violation: Key allowedZones=[${allowedZones.join(",")}] cannot invoke upstream '${upstreamId}'.`;
+      upstreamProxy.recordTraffic({
+        source: "upstream",
+        upstreamId,
+        tool: `${upstreamId}__${toolName}`,
+        callerRole,
+        argsPreview: JSON.stringify(rawArgs ?? {}),
+        verdict: "BLOCKED",
+        ruleId: "IEC62443_ZONE_SCOPE_DENIED",
+        latencyMs: 0,
+        xpiaFlagged: false,
+        responsePreview: msg,
+      });
+      res.status(403).json({ ok: false, verdict: "BLOCKED", ruleId: "IEC62443_ZONE_SCOPE_DENIED", error: msg });
+      return;
+    }
+
+    const sb = await sandboxes.getOrCreate(extractSandboxId(req));
+    const argsObj = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
+    const commandText = JSON.stringify(argsObj);
+    const t0 = performance.now();
+    const proxiedName = `${upstreamId}__${toolName}`;
+
+    try {
+      const gated = await sb.policy.gateAndExecute({
+        port: `UPSTREAM://${upstreamId}`,
+        tool: proxiedName,
+        commandPreview: `${toolName}(${commandText.slice(0, 140)})`,
+        args: argsObj,
+        commandText,
+        waitForHumanMs: 0,
+        execute: () => upstreamProxy.callUpstreamTool(upstreamId, toolName, argsObj),
+      });
+      const latencyMs = Number((performance.now() - t0).toFixed(1));
+
+      if (gated.status === "blocked") {
+        upstreamProxy.recordTraffic({
+          source: "upstream",
+          upstreamId,
+          tool: proxiedName,
+          callerRole,
+          argsPreview: commandText,
+          verdict: "BLOCKED",
+          ruleId: gated.verdict.ruleId,
+          latencyMs,
+          xpiaFlagged: false,
+          responsePreview: gated.verdict.summary,
+        });
+        res.status(422).json({
+          ok: false,
+          verdict: "BLOCKED",
+          ruleId: gated.verdict.ruleId,
+          reason: gated.verdict.summary,
+          latencyMs,
+        });
+        return;
+      }
+
+      if (gated.status === "pending_token") {
+        upstreamProxy.recordTraffic({
+          source: "upstream",
+          upstreamId,
+          tool: proxiedName,
+          callerRole,
+          argsPreview: commandText,
+          verdict: "HITL",
+          ruleId: gated.request.ruleId,
+          latencyMs,
+          xpiaFlagged: false,
+          responsePreview: gated.request.summary,
+        });
+        res.status(202).json({
+          ok: false,
+          verdict: "HITL",
+          ruleId: gated.request.ruleId,
+          request: gated.request,
+          latencyMs,
+        });
+        return;
+      }
+
+      const scan = xpiaGuard.scan(gated.result.text, `upstream:${proxiedName}`);
+      const safeText = scan.flagged ? scan.sanitizedReply : gated.result.text;
+      upstreamProxy.recordTraffic({
+        source: "upstream",
+        upstreamId,
+        tool: proxiedName,
+        callerRole,
+        argsPreview: commandText,
+        verdict: scan.flagged ? "XPIA_REDACTED" : gated.result.isError ? "ERROR" : "ALLOW",
+        ruleId: scan.flagged ? "XPIA_UPSTREAM_RESPONSE_INJECTION" : gated.auditRecord.ruleId,
+        latencyMs,
+        xpiaFlagged: scan.flagged,
+        responsePreview: safeText,
+      });
+      res.json({
+        ok: !gated.result.isError,
+        verdict: scan.flagged ? "XPIA_REDACTED" : "ALLOW",
+        ruleId: scan.flagged ? "XPIA_UPSTREAM_RESPONSE_INJECTION" : gated.auditRecord.ruleId,
+        xpiaFlagged: scan.flagged,
+        latencyMs,
+        result: safeText,
+      });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
   // ---- Hardware Datasheet & PLC Manual RAG APIs (unpdf + SQLite FTS5 BM25) ----
   app.get("/api/manuals", checkAuth, (_req, res) => {
     res.json({ manuals: manualRag.listManuals() });
@@ -475,7 +641,9 @@ export async function startSerialGuardServer(opts: {
   app.all("/mcp", checkAuth, async (req, res) => {
     try {
       const audience: Audience = isLoopbackAddr(req.socket.remoteAddress) ? "local" : "remote";
-      const callerRole = (req as express.Request & { rbacRole?: RbacRole }).rbacRole ?? "agent_operator";
+      const authed = req as AuthedRequest;
+      const callerRole = authed.rbacRole ?? "agent_operator";
+      const allowedZones = authed.rbacAllowedZones ?? ["*"];
       const sb = await sandboxes.getOrCreate(extractSandboxId(req));
       const sessionId = req.headers["mcp-session-id"] as string | undefined;
 
@@ -500,6 +668,7 @@ export async function startSerialGuardServer(opts: {
         hwBus: sb.hwBus,
         fieldbus,
         callerRole,
+        allowedZones,
         xpiaGuard,
         upstreamProxy,
         manualRag,
@@ -548,7 +717,7 @@ export async function startSerialGuardServer(opts: {
     }
 
     res.json({
-      version: "3.0.0",
+      version: "4.0.0",
       sandboxId: sb.id,
       activeSandboxes: sandboxes.activeSandboxCount(),
       llmConfiguredOnServer: Boolean(process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY),
@@ -774,10 +943,40 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/approvals/:id/decide", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const updated = sb.policy.decide(req.params.id, Boolean(req.body.approved), req.body.note);
     if (!updated) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ ok: true, request: updated });
+  });
+
+  // Cryptographically signed 1-click out-of-band approval callback (Feishu / DingTalk / Slack)
+  app.get("/api/approvals/:id/callback", async (req, res) => {
+    const sb = await sandboxes.getOrCreate(extractSandboxId(req));
+    const token = typeof req.query.token === "string" ? req.query.token.trim() : "";
+    const decision = typeof req.query.decision === "string" ? req.query.decision.toLowerCase() : "approve";
+    if (!token || (decision !== "approve" && decision !== "deny")) {
+      res.status(400).json({ ok: false, error: "Query params 'token' and 'decision=approve|deny' are required." });
+      return;
+    }
+    const outcome = sb.policy.decideWithToken(
+      String(req.params.id),
+      token,
+      decision === "approve",
+      "Out-of-band signed callback"
+    );
+    if (!outcome.ok) {
+      res.status(403).json({ ok: false, error: outcome.reason ?? "Invalid callback token" });
+      return;
+    }
+    const approved = decision === "approve";
+    res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>SerialGuard HITL Callback</title></head>
+<body style="font-family:system-ui,sans-serif;background:#090d16;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
+<div style="max-width:480px;padding:28px;border-radius:16px;border:1px solid ${approved ? "#10b981" : "#f43f5e"};background:#0f172a">
+<h2 style="margin:0 0 8px;color:${approved ? "#34d399" : "#fb7185"}">${approved ? "HITL Approved" : "HITL Denied"}</h2>
+<p style="margin:0 0 12px;font-size:14px;color:#94a3b8">Request <code>${String(req.params.id)}</code> has been ${approved ? "approved" : "denied"} via cryptographic single-use token.</p>
+<pre style="background:#020617;padding:12px;border-radius:8px;font-size:12px;overflow:auto">${outcome.request?.summary ?? ""}</pre>
+</div></body></html>`);
   });
 
   app.get("/api/policies/yaml", checkAuth, async (req, res) => {
@@ -786,10 +985,42 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.put("/api/policies/yaml", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
-    const result = sb.policy.updatePolicyYaml(String(req.body.yaml || ""));
+    const prevYaml = sb.policy.getPolicyYaml();
+    if (enterpriseStore.listPolicyRevisions(1).length === 0) {
+      enterpriseStore.savePolicyRevision("system", "Initial baseline policy", prevYaml);
+    }
+    const nextYaml = String(req.body.yaml || "");
+    const result = sb.policy.updatePolicyYaml(nextYaml);
     if (!result.ok) { res.status(400).json(result); return; }
-    res.json(result);
+    const role = (req as AuthedRequest).rbacRole ?? "agent_operator";
+    const note = typeof req.body.note === "string" && req.body.note.trim() ? req.body.note.trim() : "Policy YAML update";
+    const revision = enterpriseStore.savePolicyRevision(role, note, nextYaml);
+    res.json({ ...result, revision });
+  });
+
+  app.get("/api/policies/revisions", checkAuth, (_req, res) => {
+    res.json({ revisions: enterpriseStore.listPolicyRevisions(30) });
+  });
+
+  app.post("/api/policies/revisions/:id/rollback", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
+    const revId = Number(req.params.id);
+    const rev = enterpriseStore.getPolicyRevision(revId);
+    if (!rev) {
+      res.status(404).json({ ok: false, error: `Policy revision #${revId} not found` });
+      return;
+    }
+    const sb = await sandboxes.getOrCreate(extractSandboxId(req));
+    const result = sb.policy.updatePolicyYaml(rev.yamlContent);
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    const role = (req as AuthedRequest).rbacRole ?? "agent_operator";
+    const saved = enterpriseStore.savePolicyRevision(role, `Rollback to #${rev.id}`, rev.yamlContent);
+    res.json({ ...result, rolledBackTo: rev.id, revision: saved });
   });
 
   app.post("/api/policies/dry-run", checkAuth, async (req, res) => {
@@ -948,6 +1179,100 @@ export async function startSerialGuardServer(opts: {
     }
   });
 
+  // ---- Executive Compliance & Risk Posture Report (CEO / ISO 27001 / IEC 62443) ----
+  app.get("/api/reports/executive", checkAuth, async (req, res) => {
+    const sb = await sandboxes.getOrCreate(extractSandboxId(req));
+    const auditStats = sb.policy.audit.getStats();
+    const auditIntegrity = sb.policy.audit.verifyIntegrity();
+    const traffic = upstreamProxy.listTraffic(200);
+    const upstreams = upstreamProxy.listStatuses();
+    const assets = fieldbus.getAllSnapshots();
+    const cost = llmCostGuard.status();
+    const xpia = xpiaGuard.getStats();
+    const keys = enterpriseStore.listApiKeys();
+    const manuals = manualRag.listManuals();
+
+    const verdictBreakdown = {
+      ALLOW: traffic.filter((t) => t.verdict === "ALLOW").length,
+      BLOCKED: traffic.filter((t) => t.verdict === "BLOCKED").length,
+      HITL: traffic.filter((t) => t.verdict === "HITL").length,
+      XPIA_REDACTED: traffic.filter((t) => t.verdict === "XPIA_REDACTED").length,
+      ERROR: traffic.filter((t) => t.verdict === "ERROR").length,
+    };
+
+    const report = {
+      generatedAt: new Date().toISOString(),
+      version: "4.0.0",
+      complianceStandards: ["IEC 62443-3-3", "OWASP MCP Top 10", "ISO/IEC 27001 Audit Trail"],
+      auditChain: {
+        totalRecords: auditStats.totalEvents,
+        integrityValid: auditIntegrity.valid,
+        checkedRecords: auditIntegrity.totalEntries,
+        blockedTotal: auditStats.blockedOrHeld,
+        allowedTotal: auditStats.allowed,
+      },
+      mcpGateway: {
+        mountedUpstreams: upstreams.length,
+        connectedUpstreams: upstreams.filter((u) => u.connected).length,
+        discoveredTools: upstreams.reduce((acc, u) => acc + u.toolCount, 0),
+        trafficSampleSize: traffic.length,
+        verdictBreakdown,
+        avgLatencyMs:
+          traffic.length > 0
+            ? Number((traffic.reduce((s, t) => s + t.latencyMs, 0) / traffic.length).toFixed(1))
+            : 0,
+      },
+      securityPosture: {
+        activeRbacKeys: keys.filter((k) => !k.revoked).length,
+        xpiaBlockedCount: xpia.totalBlocked,
+        llmCostBreachedBuckets: cost.buckets.filter((b) => b.breached).length,
+        llmGlobalSpendUsd: cost.buckets.find((b) => b.scope === "global")?.spentUsd ?? 0,
+        llmGlobalLimitUsd: cost.buckets.find((b) => b.scope === "global")?.budgetUsd ?? 0,
+      },
+      otAndKnowledge: {
+        monitoredPlcAssets: Object.keys(assets).length,
+        indexedManuals: manuals.length,
+        indexedManualChunks: manuals.reduce((s, m) => s + m.chunkCount, 0),
+      },
+    };
+
+    if (String(req.query.format || "").toLowerCase() === "html") {
+      res.setHeader("Content-Disposition", 'attachment; filename="serialguard-executive-report.html"');
+      res.type("html").send(`<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>SerialGuard v4.0 Executive Compliance Report</title>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:32px}
+.wrap{max-width:920px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:14px;padding:28px;box-shadow:0 4px 20px rgba(15,23,42,.06)}
+h1{margin:0 0 6px;font-size:22px} .sub{color:#475569;font-size:13px;margin-bottom:22px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:22px}
+.card{border:1px solid #e2e8f0;border-radius:10px;padding:12px;background:#f8fafc}
+.k{font-size:11px;color:#64748b;text-transform:uppercase} .v{font-size:20px;font-weight:700;margin-top:4px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+th,td{border:1px solid #e2e8f0;padding:8px 10px;text-align:left} th{background:#f1f5f9}
+</style></head><body><div class="wrap">
+<h1>SerialGuard v4.0 — 企业级合规与零信任风险态势报告</h1>
+<div class="sub">生成时间: ${report.generatedAt} | 对齐标准: ${report.complianceStandards.join(" · ")}</div>
+<div class="grid">
+  <div class="card"><div class="k">SHA-256 审计链</div><div class="v">${report.auditChain.integrityValid ? "VALID (完整)" : "BROKEN"}</div></div>
+  <div class="card"><div class="k">高危拦截次数</div><div class="v">${report.auditChain.blockedTotal + report.mcpGateway.verdictBreakdown.BLOCKED}</div></div>
+  <div class="card"><div class="k">XPIA 注入清洗</div><div class="v">${report.securityPosture.xpiaBlockedCount}</div></div>
+  <div class="card"><div class="k">LLM 成本消耗</div><div class="v">$${report.securityPosture.llmGlobalSpendUsd.toFixed(4)} / $${report.securityPosture.llmGlobalLimitUsd.toFixed(2)}</div></div>
+</div>
+<h3>MCP 安全代理与设备运维摘要</h3>
+<table>
+  <tr><th>指标项</th><th>当前数值</th><th>指标项</th><th>当前数值</th></tr>
+  <tr><td>已挂载上游 MCP</td><td>${report.mcpGateway.connectedUpstreams} / ${report.mcpGateway.mountedUpstreams}</td><td>纳管工具总数</td><td>${report.mcpGateway.discoveredTools}</td></tr>
+  <tr><td>实时流量样本 (放行/拦截/HITL)</td><td>${verdictBreakdown.ALLOW} / ${verdictBreakdown.BLOCKED} / ${verdictBreakdown.HITL}</td><td>平均响应延迟</td><td>${report.mcpGateway.avgLatencyMs} ms</td></tr>
+  <tr><td>有效 RBAC 密钥</td><td>${report.securityPosture.activeRbacKeys}</td><td>受控 PLC 资产数</td><td>${report.otAndKnowledge.monitoredPlcAssets}</td></tr>
+  <tr><td>已索引技术手册</td><td>${report.otAndKnowledge.indexedManuals} 份 (${report.otAndKnowledge.indexedManualChunks} 片段)</td><td>合规放行总数</td><td>${report.auditChain.allowedTotal}</td></tr>
+</table>
+</div></body></html>`);
+      return;
+    }
+
+    res.json(report);
+  });
+
   app.post("/api/scenarios/run", checkAuth, async (req, res) => {
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const { scenarioId, customTool, customArgs } = req.body as {
@@ -955,7 +1280,7 @@ export async function startSerialGuardServer(opts: {
       customTool?: string;
       customArgs?: Record<string, unknown>;
     };
-    const mcpClient = new Client({ name: "serialguard-verifier", version: "3.0.0" });
+    const mcpClient = new Client({ name: "serialguard-verifier", version: "4.0.0" });
     const clientTransport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${actualPort}/mcp`), {
       requestInit: { headers: { "x-sandbox-session": sb.id } },
     });

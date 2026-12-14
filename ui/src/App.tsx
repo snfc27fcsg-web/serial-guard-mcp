@@ -15,6 +15,10 @@ import {
   Activity,
   BookOpen,
   ExternalLink,
+  KeyRound,
+  FileText,
+  Plug,
+  Unplug,
 } from "lucide-react";
 import type {
   LiveAssetRuntimeSnapshot,
@@ -22,6 +26,7 @@ import type {
   TelemetrySample,
   TrafficEvent,
   TwinPredictionReport,
+  WhoAmIResponse,
 } from "./types";
 import { McpProxyGatewayPanel } from "./components/McpProxyGatewayPanel";
 import { ManualRagPanel } from "./components/ManualRagPanel";
@@ -57,31 +62,47 @@ export function App() {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [replayFocusTraceId, setReplayFocusTraceId] = useState<string | null>(null);
   const [showBuiltinTwin, setShowBuiltinTwin] = useState(false);
+  const [authToken, setAuthToken] = useState<string>(() => sessionStorage.getItem("sg_auth_token") || "");
+  const [authInput, setAuthInput] = useState<string>(() => sessionStorage.getItem("sg_auth_token") || "");
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [whoami, setWhoami] = useState<WhoAmIResponse | null>(null);
+  const [baudRate, setBaudRate] = useState<number>(115200);
+  const [portBusy, setPortBusy] = useState(false);
 
   const apiFetch = useCallback(
     (url: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers || {});
       headers.set("x-sandbox-session", sandboxId);
+      if (authToken.trim()) {
+        headers.set("Authorization", `Bearer ${authToken.trim()}`);
+      }
       return fetch(url, { ...init, headers });
     },
-    [sandboxId]
+    [sandboxId, authToken]
   );
 
   const fetchOverview = useCallback(async () => {
     try {
-      const res = await apiFetch("/api/overview");
-      if (!res.ok) return;
-      const data = (await res.json()) as OverviewResponse;
+      const [ovRes, meRes] = await Promise.all([apiFetch("/api/overview"), apiFetch("/api/auth/whoami")]);
+      if (meRes.ok) {
+        setWhoami((await meRes.json()) as WhoAmIResponse);
+      } else if (meRes.status === 401) {
+        setWhoami(null);
+        toast.error(zh ? "Token 鉴权失败 (401)，请点击右上角密钥图标更新 Bearer Token" : "Auth failed (401): Please update Bearer Token");
+      }
+      if (!ovRes.ok) return;
+      const data = (await ovRes.json()) as OverviewResponse;
       setOverview(data);
     } catch {
       /* ignore transient network errors */
     }
-  }, [apiFetch]);
+  }, [apiFetch, zh]);
 
   useEffect(() => {
     void fetchOverview();
 
-    const es = new EventSource(`/api/events?sandbox=${encodeURIComponent(sandboxId)}`);
+    const tokenQs = authToken.trim() ? `&token=${encodeURIComponent(authToken.trim())}` : "";
+    const es = new EventSource(`/api/events?sandbox=${encodeURIComponent(sandboxId)}${tokenQs}`);
 
     es.addEventListener("traffic:event", (ev) => {
       try {
@@ -329,6 +350,45 @@ export function App() {
 
             <button
               type="button"
+              onClick={async () => {
+                const res = await apiFetch("/api/reports/executive?format=html");
+                if (!res.ok) {
+                  toast.error(zh ? "生成高管合规报告失败" : "Failed to generate report");
+                  return;
+                }
+                const html = await res.text();
+                const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+                const dlUrl = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = dlUrl;
+                a.download = `serialguard-executive-report-${new Date().toISOString().slice(0, 10)}.html`;
+                a.click();
+                URL.revokeObjectURL(dlUrl);
+                toast.success(zh ? "已下载高管合规与风险态势报告" : "Downloaded Executive Compliance Report");
+              }}
+              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1.5 font-mono text-xs text-emerald-300 hover:bg-emerald-900/40"
+              title={zh ? "导出高管合规与零信任审计报告 (HTML)" : "Export Executive Compliance Report (HTML)"}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{zh ? "合规报告" : "Exec Report"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAuthModal((v) => !v)}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs ${
+                whoami
+                  ? "border-cyan-500/40 bg-cyan-950/40 text-cyan-200"
+                  : "border-rose-500/60 bg-rose-950/50 text-rose-200"
+              }`}
+              title={zh ? "配置 RBAC API Key / Master Bearer Token" : "Configure RBAC / Bearer Token"}
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>{whoami ? whoami.role : "401 Auth"}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={forkIsolatedSandbox}
               className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-xs text-slate-300 hover:border-violet-500/50"
             >
@@ -418,6 +478,55 @@ export function App() {
         </div>
       </header>
 
+      {showAuthModal && (
+        <div className="border-b border-cyan-500/30 bg-[#0d1422] px-4 py-3 font-mono text-xs">
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
+            <div className="text-slate-300">
+              <span className="font-bold text-cyan-300">{zh ? "身份与访问控制 (RBAC Session):" : "RBAC Identity:"}</span>{" "}
+              {whoami
+                ? `${whoami.keyName} (${whoami.role}) · Zones: [${whoami.allowedZones.join(", ")}] · Mode: ${whoami.authMode}`
+                : zh
+                  ? "未认证，请输入 sgk_* API Key 或 Master Token"
+                  : "Unauthenticated — enter sgk_* or Master Token"}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                value={authInput}
+                onChange={(e) => setAuthInput(e.target.value)}
+                placeholder="sgk_... or SERIAL_GUARD_TOKEN"
+                className="w-64 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-100 focus:border-cyan-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const trimmed = authInput.trim();
+                  if (trimmed) sessionStorage.setItem("sg_auth_token", trimmed);
+                  else sessionStorage.removeItem("sg_auth_token");
+                  setAuthToken(trimmed);
+                  setShowAuthModal(false);
+                }}
+                className="rounded border border-emerald-500/50 bg-emerald-600/25 px-3 py-1 font-bold text-emerald-200 hover:bg-emerald-600/40"
+              >
+                {zh ? "应用 Token" : "Apply Token"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sessionStorage.removeItem("sg_auth_token");
+                  setAuthInput("");
+                  setAuthToken("");
+                  setShowAuthModal(false);
+                }}
+                className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300 hover:bg-slate-800"
+              >
+                {zh ? "清除" : "Clear"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <main className="mx-auto max-w-[1440px] space-y-4 p-4">
         {activeBreaker?.tripped && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-fuchsia-500/60 bg-fuchsia-950/40 px-4 py-2.5 font-mono text-xs text-fuchsia-200">
@@ -502,7 +611,7 @@ export function App() {
 
             {/* Active Serial Port Selector & Live UART/Oscilloscope/XMODEM */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0b1018] px-4 py-2.5 font-mono text-xs">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Radio className="h-3.5 w-3.5 text-emerald-400" />
                 <span className="font-bold text-slate-200">{zh ? "当前调试串口:" : "Active Serial Port:"}</span>
                 <select
@@ -512,18 +621,90 @@ export function App() {
                 >
                   {(overview?.ports.open ?? []).map((p) => (
                     <option key={p.port} value={p.port}>
-                      {p.port} ({p.baudRate})
+                      [OPEN] {p.port} ({p.baudRate})
                     </option>
                   ))}
-                  {(overview?.ports.physicalAvailable ?? []).map((p) => (
-                    <option key={p.path} value={p.path}>
-                      [Physical] {p.path} {p.manufacturer ? `(${p.manufacturer})` : ""}
+                  {(overview?.ports.physicalAvailable ?? [])
+                    .filter((p) => !(overview?.ports.open ?? []).some((o) => o.port === p.path))
+                    .map((p) => (
+                      <option key={p.path} value={p.path}>
+                        [Physical] {p.path} {p.manufacturer ? `(${p.manufacturer})` : ""}
+                      </option>
+                    ))}
+                </select>
+
+                <select
+                  value={baudRate}
+                  onChange={(e) => setBaudRate(Number(e.target.value))}
+                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-200 focus:outline-none"
+                >
+                  {[9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600].map((b) => (
+                    <option key={b} value={b}>
+                      {b} bps
                     </option>
                   ))}
                 </select>
+
+                {(overview?.ports.open ?? []).some((p) => p.port === activePort) ? (
+                  <button
+                    type="button"
+                    disabled={portBusy || activePort.startsWith("SIM://")}
+                    onClick={async () => {
+                      setPortBusy(true);
+                      try {
+                        const res = await apiFetch("/api/ports/close", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ port: activePort }),
+                        });
+                        const data = await res.json();
+                        if (res.ok && data.ok) {
+                          toast.info(zh ? `已关闭串口 ${activePort}` : `Closed ${activePort}`);
+                          await fetchOverview();
+                        } else {
+                          toast.error(data.error || "Close failed");
+                        }
+                      } finally {
+                        setPortBusy(false);
+                      }
+                    }}
+                    className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/40 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-900/40 disabled:opacity-40"
+                  >
+                    <Unplug className="h-3 w-3" />
+                    {zh ? "关闭串口" : "Close Port"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={portBusy}
+                    onClick={async () => {
+                      setPortBusy(true);
+                      try {
+                        const res = await apiFetch("/api/ports/open", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ port: activePort, baudRate }),
+                        });
+                        const data = await res.json();
+                        if (res.ok && data.ok) {
+                          toast.success(zh ? `已打开串口 ${activePort} @ ${baudRate}` : `Opened ${activePort} @ ${baudRate}`);
+                          await fetchOverview();
+                        } else {
+                          toast.error(data.error || "Open failed");
+                        }
+                      } finally {
+                        setPortBusy(false);
+                      }
+                    }}
+                    className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-900/40 disabled:opacity-40"
+                  >
+                    <Plug className="h-3 w-3" />
+                    {zh ? "打开串口" : "Open Port"}
+                  </button>
+                )}
               </div>
               <span className="text-[11px] text-slate-400">
-                {zh ? "支持物理 COM 口 / 虚拟串口孪生 / XMODEM-CRC 烧录" : "Physical COM / Virtual Twin / XMODEM-CRC"}
+                {zh ? "支持物理 COM 口热插拔 / 虚拟串口孪生 / XMODEM-CRC 烧录" : "Physical COM / Virtual Twin / XMODEM-CRC"}
               </span>
             </div>
 
@@ -561,6 +742,7 @@ export function App() {
               sandboxId={sandboxId}
               rules={overview?.policies ?? []}
               zh={zh}
+              apiFetch={apiFetch}
               onPoliciesSaved={fetchOverview}
             />
 

@@ -17,10 +17,9 @@ export function ManualRagPanel({ manuals, zh, apiFetch, onRefresh }: Props) {
   const [selectedManualId, setSelectedManualId] = useState("");
   const [hits, setHits] = useState<ManualSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
 
-  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processUploadFile = async (file: File) => {
     setUploading(true);
     try {
       const base64 = await new Promise<string>((resolve, reject) => {
@@ -58,8 +57,14 @@ export function ManualRagPanel({ manuals, zh, apiFetch, onRefresh }: Props) {
       }
     } finally {
       setUploading(false);
-      e.target.value = "";
     }
+  };
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await processUploadFile(file);
+    e.target.value = "";
   };
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -117,9 +122,34 @@ export function ManualRagPanel({ manuals, zh, apiFetch, onRefresh }: Props) {
             placeholder="Device Model"
             className="w-40 rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] text-slate-200"
           />
-          <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-600/25 px-3 py-1.5 font-bold text-cyan-200 hover:bg-cyan-600/40">
+          <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) void processUploadFile(file);
+            }}
+            className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 font-bold transition ${
+              dragOver
+                ? "border-emerald-400 bg-emerald-600/30 text-emerald-100"
+                : "border-dashed border-cyan-500/60 bg-cyan-600/20 text-cyan-200 hover:bg-cyan-600/35"
+            }`}
+          >
             <FileUp className="h-3.5 w-3.5" />
-            <span>{uploading ? (zh ? "解析索引中..." : "Indexing...") : zh ? "上传 PDF / MD 手册" : "Upload PDF / MD"}</span>
+            <span>
+              {uploading
+                ? zh
+                  ? "解析索引中..."
+                  : "Indexing..."
+                : zh
+                  ? "点击或拖拽 PDF / MD 手册至此"
+                  : "Click or Drop PDF / MD"}
+            </span>
             <input
               type="file"
               accept=".pdf,.md,.txt,.csv,.json"
