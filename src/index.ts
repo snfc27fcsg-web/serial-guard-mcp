@@ -52,6 +52,8 @@ import { buildOpenApiDocument } from "./openapi/registry.js";
 import { LlmCostGuard } from "./enterprise/llm-cost-guard.js";
 import { XpiaGuard } from "./enterprise/xpia-guard.js";
 import { DecisionReplayer } from "./enterprise/decision-replayer.js";
+import { UpstreamMcpProxyManager } from "./enterprise/upstream-proxy.js";
+import { ManualRagService } from "./enterprise/manual-rag.js";
 
 // CNCF OpenTelemetry must initialize before any HTTP/Express module loads
 initOpenTelemetry("serial-guard-mcp", config.sentry.release);
@@ -75,6 +77,8 @@ export interface ServerHandle {
   llmCostGuard: LlmCostGuard;
   xpiaGuard: XpiaGuard;
   decisionReplayer: DecisionReplayer;
+  upstreamProxy: UpstreamMcpProxyManager;
+  manualRag: ManualRagService;
   close: () => Promise<void>;
 }
 
@@ -108,7 +112,10 @@ export async function startSerialGuardServer(opts: {
   const metrics = new EnterpriseMetricsRegistry();
   const webhooks = new EnterpriseWebhookNotifier(enterpriseStore);
 
-  // ---- Innovation Layer: Cost Circuit Breaker + XPIA Scanner + Decision Replayer (SQLite WAL backed) ----
+  // ---- Universal MCP Reverse Proxy + PDF/Markdown Datasheet Manual RAG ----
+  const upstreamProxy = new UpstreamMcpProxyManager(enterpriseStore);
+  await upstreamProxy.connectAllEnabled();
+  const manualRag = new ManualRagService(enterpriseStore);
   const llmCostGuard = new LlmCostGuard(Number(process.env.LLM_GLOBAL_BUDGET_USD ?? 5.0), enterpriseStore);
   const xpiaGuard = new XpiaGuard();
   const decisionReplayer = new DecisionReplayer(enterpriseStore);
@@ -142,6 +149,7 @@ export async function startSerialGuardServer(opts: {
   const shutdown = new GracefulShutdown();
   shutdown.onShutdown(async () => {
     try { wssInstance?.close(); } catch { /* noop */ }
+    await upstreamProxy.closeAll();
     await fieldbus.close();
     await sandboxes.disposeAll();
     enterpriseStore.close();
@@ -154,12 +162,15 @@ export async function startSerialGuardServer(opts: {
   });
   shutdown.attach();
 
-  // Broadcast live Modbus TCP SCADA tag polls to connected UI SSE streams
+  // Broadcast live Modbus TCP SCADA tag polls & MCP Proxy traffic to connected UI SSE streams
   fieldbus.onSnapshotUpdate((assetSnaps) => {
     defaultSandbox.broadcast("scada:assets", {
       assets: assetSnaps,
       lastTwinPrediction: fieldbus.getLastTwinPrediction(),
     });
+  });
+  upstreamProxy.onTraffic((ev) => {
+    defaultSandbox.broadcast("traffic:event", ev);
   });
 
   const app = express();
@@ -362,6 +373,102 @@ export async function startSerialGuardServer(opts: {
     res.json(report);
   });
 
+  // ---- Universal Transparent Upstream MCP Reverse Proxy APIs ----
+  app.get("/api/proxy/upstreams", checkAuth, (_req, res) => {
+    res.json({ upstreams: upstreamProxy.listStatuses() });
+  });
+  app.post("/api/proxy/upstreams", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
+    try {
+      const body = req.body as {
+        id: string;
+        name: string;
+        transport: "stdio" | "http";
+        command?: string;
+        args?: string[];
+        env?: Record<string, string>;
+        url?: string;
+        headers?: Record<string, string>;
+        enabled?: boolean;
+      };
+      if (!body.id || !body.name || !["stdio", "http"].includes(body.transport)) {
+        res.status(400).json({ ok: false, error: "id, name, and transport ('stdio'|'http') are required" });
+        return;
+      }
+      const status = await upstreamProxy.addAndConnect({
+        id: body.id.trim(),
+        name: body.name.trim(),
+        transport: body.transport,
+        command: body.command?.trim() || null,
+        args: Array.isArray(body.args) ? body.args : [],
+        env: body.env || {},
+        url: body.url?.trim() || null,
+        headers: body.headers || {},
+        enabled: body.enabled !== false,
+      });
+      res.json({ ok: true, upstream: status });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.post("/api/proxy/upstreams/:id/reconnect", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
+    try {
+      const status = await upstreamProxy.connectUpstream(req.params.id);
+      res.json({ ok: true, upstream: status });
+    } catch (e) {
+      res.status(404).json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.delete("/api/proxy/upstreams/:id", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
+    const deleted = await upstreamProxy.removeUpstream(req.params.id);
+    res.json({ ok: deleted });
+  });
+  app.get("/api/proxy/traffic", checkAuth, (req, res) => {
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit ?? 80)));
+    res.json({ traffic: upstreamProxy.listTraffic(limit) });
+  });
+
+  // ---- Hardware Datasheet & PLC Manual RAG APIs (unpdf + SQLite FTS5 BM25) ----
+  app.get("/api/manuals", checkAuth, (_req, res) => {
+    res.json({ manuals: manualRag.listManuals() });
+  });
+  app.post("/api/manuals/upload", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
+    try {
+      const { id, filename, title, deviceModel, mimeType, contentBase64, contentText } = req.body as {
+        id?: string;
+        filename: string;
+        title?: string;
+        deviceModel?: string;
+        mimeType?: string;
+        contentBase64?: string;
+        contentText?: string;
+      };
+      if (!filename) {
+        res.status(400).json({ ok: false, error: "filename is required" });
+        return;
+      }
+      const buffer = contentBase64
+        ? Buffer.from(contentBase64, "base64")
+        : Buffer.from(contentText ?? "", "utf-8");
+      const record = await manualRag.ingestBuffer({ id, buffer, filename, title, deviceModel, mimeType });
+      res.json({ ok: true, manual: record });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  app.delete("/api/manuals/:id", checkAuth, (req, res) => {
+    if (!requireNonObserver(req, res)) return;
+    res.json({ ok: manualRag.deleteManual(req.params.id) });
+  });
+  app.post("/api/manuals/search", checkAuth, (req, res) => {
+    const { query, manualId, limit } = req.body as { query: string; manualId?: string; limit?: number };
+    const hits = manualRag.search(String(query || ""), { manualId, limit });
+    res.json({ ok: true, hits });
+  });
+
   // ---- MCP Streamable HTTP Endpoint (/mcp — 19 Tools!) ----
   const mcpTransports = new Map<string, StreamableHTTPServerTransport>();
 
@@ -394,6 +501,8 @@ export async function startSerialGuardServer(opts: {
         fieldbus,
         callerRole,
         xpiaGuard,
+        upstreamProxy,
+        manualRag,
       });
       await mcpServer.connect(transport);
       await transport.handleRequest(req, res, req.body);
@@ -463,6 +572,11 @@ export async function startSerialGuardServer(opts: {
           xpia: xpiaGuard.getStats(),
           traces: decisionReplayer.list().slice(0, 20),
         },
+        proxy: {
+          upstreams: upstreamProxy.listStatuses(),
+          recentTraffic: upstreamProxy.listTraffic(60),
+        },
+        manuals: manualRag.listManuals(),
       },
       ports: {
         open: openSessions.map((s) => ({
@@ -936,6 +1050,8 @@ export async function startSerialGuardServer(opts: {
       fieldbus,
       callerRole: "ot_supervisor",
       xpiaGuard,
+      upstreamProxy,
+      manualRag,
     });
     const stdioTransport = new StdioServerTransport();
     await stdioServer.connect(stdioTransport);
@@ -953,6 +1069,7 @@ export async function startSerialGuardServer(opts: {
 
   const close = async () => {
     wss.close();
+    await upstreamProxy.closeAll();
     await fieldbus.close();
     await sandboxes.disposeAll();
     enterpriseStore.close();
@@ -979,6 +1096,8 @@ export async function startSerialGuardServer(opts: {
     llmCostGuard,
     xpiaGuard,
     decisionReplayer,
+    upstreamProxy,
+    manualRag,
     close,
   };
 }

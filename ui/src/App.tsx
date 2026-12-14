@@ -2,28 +2,33 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Toaster, toast } from "sonner";
 import {
   Shield,
-  Factory,
-  Database,
-  Link2,
+  Network,
+  Cpu,
   Sliders,
-  Zap,
+  Factory,
   AlertOctagon,
   Copy,
   Languages,
   RotateCcw,
   Radio,
   Boxes,
-  Microchip,
-  KeyRound,
   Activity,
-  Sparkles,
   BookOpen,
+  ExternalLink,
 } from "lucide-react";
-import type { LiveAssetRuntimeSnapshot, OverviewResponse, TelemetrySample, TwinPredictionReport } from "./types";
-import { ScadaPidMimicPanel } from "./components/ScadaPidMimicPanel";
+import type {
+  LiveAssetRuntimeSnapshot,
+  OverviewResponse,
+  TelemetrySample,
+  TrafficEvent,
+  TwinPredictionReport,
+} from "./types";
+import { McpProxyGatewayPanel } from "./components/McpProxyGatewayPanel";
+import { ManualRagPanel } from "./components/ManualRagPanel";
 import { EnterpriseAssetOnboardingPanel } from "./components/EnterpriseAssetOnboardingPanel";
 import { EnterpriseGovernancePanel } from "./components/EnterpriseGovernancePanel";
 import { EnterpriseInnovationPanel } from "./components/EnterpriseInnovationPanel";
+import { ScadaPidMimicPanel } from "./components/ScadaPidMimicPanel";
 import { WokwiTwinPanel } from "./components/WokwiTwinPanel";
 import { OscilloscopePanel } from "./components/OscilloscopePanel";
 import { UartTerminalPanel } from "./components/UartTerminalPanel";
@@ -33,7 +38,7 @@ import { AuditChainPanel } from "./components/AuditChainPanel";
 import { AgentCopilotPanel } from "./components/AgentCopilotPanel";
 import { PolicyYamlStudioPanel } from "./components/PolicyYamlStudioPanel";
 
-type TabId = "scada" | "assets" | "policies" | "innovation" | "governance" | "embedded" | "audit";
+type TabId = "gateway" | "hardware" | "policies" | "scada_audit";
 
 function getInitialSandboxId(): string {
   const existing = sessionStorage.getItem("sg_sandbox_id");
@@ -46,12 +51,12 @@ function getInitialSandboxId(): string {
 
 export function App() {
   const [zh, setZh] = useState(true);
-  const [tab, setTab] = useState<TabId>("scada");
+  const [tab, setTab] = useState<TabId>("gateway");
   const [sandboxId, setSandboxId] = useState<string>(getInitialSandboxId);
   const [activePort, setActivePort] = useState("SIM://ESP32-THERMAL-RIG");
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
-  const [runningScenario, setRunningScenario] = useState<string | null>(null);
   const [replayFocusTraceId, setReplayFocusTraceId] = useState<string | null>(null);
+  const [showBuiltinTwin, setShowBuiltinTwin] = useState(false);
 
   const apiFetch = useCallback(
     (url: string, init: RequestInit = {}) => {
@@ -77,6 +82,28 @@ export function App() {
     void fetchOverview();
 
     const es = new EventSource(`/api/events?sandbox=${encodeURIComponent(sandboxId)}`);
+
+    es.addEventListener("traffic:event", (ev) => {
+      try {
+        const item = JSON.parse((ev as MessageEvent).data) as TrafficEvent;
+        setOverview((prev) => {
+          if (!prev || !prev.enterprise) return prev;
+          const cur = prev.enterprise.proxy?.recentTraffic ?? [];
+          return {
+            ...prev,
+            enterprise: {
+              ...prev.enterprise,
+              proxy: {
+                upstreams: prev.enterprise.proxy?.upstreams ?? [],
+                recentTraffic: [item, ...cur.slice(0, 79)],
+              },
+            },
+          };
+        });
+      } catch {
+        /* ignore */
+      }
+    });
 
     es.addEventListener("scada:assets", (ev) => {
       try {
@@ -126,7 +153,7 @@ export function App() {
       try {
         const req = JSON.parse((ev as MessageEvent).data);
         toast.warning(
-          zh ? `高危工业/硬件指令已挂起等待人工签批: ${req.summary}` : `OT Call Suspended for HITL: ${req.summary}`,
+          zh ? `高危调用已挂起等待人工签批: ${req.summary}` : `Call Suspended for HITL: ${req.summary}`,
           { duration: 6500 }
         );
       } catch {
@@ -148,7 +175,7 @@ export function App() {
       es.addEventListener(evt, () => void fetchOverview());
     }
 
-    const fallbackPoll = setInterval(() => void fetchOverview(), 4000);
+    const fallbackPoll = setInterval(() => void fetchOverview(), 5000);
     return () => {
       clearInterval(fallbackPoll);
       es.close();
@@ -159,33 +186,7 @@ export function App() {
     const next = `sb_${Math.random().toString(36).slice(2, 9)}`;
     sessionStorage.setItem("sg_sandbox_id", next);
     setSandboxId(next);
-    toast.success(
-      zh ? `已创建独立访客沙箱 (${next})，多人公网演示互不干扰` : `Switched to isolated visitor sandbox (${next})`
-    );
-  };
-
-  const runScenario = async (scenarioId: string, label: string) => {
-    setRunningScenario(scenarioId);
-    toast.info(zh ? `已通过 MCP Streamable HTTP (/mcp) 发起: ${label}` : `Dispatched over /mcp: ${label}`);
-    try {
-      const res = await apiFetch("/api/scenarios/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenarioId }),
-      });
-      const data = await res.json();
-      await fetchOverview();
-      const firstText = data?.outcome?.content?.[0]?.text || JSON.stringify(data?.outcome ?? {});
-      if (data?.outcome?.isError || String(firstText).includes("GUARDRAIL_BLOCKED")) {
-        toast.error(zh ? `YAML 护栏已阻断: ${String(firstText).slice(0, 140)}` : `Blocked: ${String(firstText).slice(0, 140)}`);
-      } else {
-        toast.success(zh ? `MCP 执行完成: ${label}` : `MCP Call Completed: ${label}`);
-      }
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setRunningScenario(null);
-    }
+    toast.success(zh ? `已切换至独立隔离沙箱 (${next})` : `Switched to isolated sandbox (${next})`);
   };
 
   const handleDecideApproval = async (id: string, approved: boolean) => {
@@ -198,11 +199,11 @@ export function App() {
       toast.success(
         approved
           ? zh
-            ? "值班长已批准，指令已下发至物理 Modbus / UART 总线"
-            : "Approved & Dispatched to Fieldbus"
+            ? "已批准并放行至下游执行"
+            : "Approved & Dispatched"
           : zh
-            ? "已拒绝高危指令并记入 SHA-256 审计链"
-            : "Denied & Recorded in Audit Chain"
+            ? "已拒绝并写入 SHA-256 审计链"
+            : "Denied & Audited"
       );
     }
     await fetchOverview();
@@ -214,9 +215,6 @@ export function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ locked }),
     });
-    toast.info(
-      locked ? (zh ? "物理写保护开关已锁定 (GPIO WP = LOCKED)" : "GPIO WP LOCKED") : zh ? "物理写保护开关已解锁" : "GPIO WP UNLOCKED"
-    );
     await fetchOverview();
   };
 
@@ -226,16 +224,12 @@ export function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reset }),
     });
-    if (reset) toast.success(zh ? "物理急停已复位" : "Physical E-Stop Reset");
-    else toast.error(zh ? "物理急停已拍下！主继电器已切断" : "PHYSICAL E-STOP LATCHED!");
     await fetchOverview();
   };
 
   const handleFlashFirmware = async (hexContent: string, fileName: string) => {
     setActivePort("SIM://STM32-BOOTLOADER");
-    toast.info(
-      zh ? `正在向 /mcp 发起 XMODEM-CRC 固件烧录请求 (${fileName})...` : `Starting MCP XMODEM-CRC flash (${fileName})...`
-    );
+    toast.info(zh ? `正在发起 XMODEM-CRC 烧录 (${fileName})...` : `Starting XMODEM-CRC flash (${fileName})...`);
     const res = await apiFetch("/api/scenarios/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -255,9 +249,9 @@ export function App() {
     await fetchOverview();
     const txt = data?.outcome?.content?.[0]?.text || "";
     if (data?.outcome?.isError || txt.includes("GUARDRAIL_BLOCKED")) {
-      toast.error(zh ? `固件预检/护栏拦截: ${txt.slice(0, 160)}` : `Firmware Flash Blocked: ${txt.slice(0, 160)}`);
+      toast.error(zh ? `固件预检拦截: ${txt.slice(0, 140)}` : `Flash Blocked: ${txt.slice(0, 140)}`);
     } else {
-      toast.success(zh ? "XMODEM-CRC 固件烧录成功并已完成校验启动！" : "XMODEM-CRC Flash Complete!");
+      toast.success(zh ? "XMODEM-CRC 固件烧录完成" : "XMODEM-CRC Flash Complete");
     }
   };
 
@@ -265,7 +259,7 @@ export function App() {
     const cfg = JSON.stringify(
       {
         mcpServers: {
-          "serial-guard-enterprise": {
+          "serialguard-gateway": {
             url: `${window.location.origin}/mcp`,
             headers: { "x-sandbox-session": sandboxId },
           },
@@ -275,7 +269,7 @@ export function App() {
       2
     );
     void navigator.clipboard.writeText(cfg);
-    toast.success(zh ? "已复制 Claude / Cursor / Antigravity Streamable HTTP MCP 配置" : "Copied MCP Client JSON Config");
+    toast.success(zh ? "已复制 Streamable HTTP /mcp 配置" : "Copied /mcp JSON Config");
   };
 
   const pendingList = overview?.approvals.pending ?? [];
@@ -288,29 +282,26 @@ export function App() {
     <div className="min-h-screen bg-[#070a10] text-slate-100">
       <Toaster theme="dark" position="bottom-right" richColors />
 
-      {/* Enterprise OT Control Plane Header */}
+      {/* Minimalist Pro Gateway Header */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b0f18]/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1480px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300">
-              <Shield className="h-5 w-5" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300">
+              <Shield className="h-4 w-4" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="font-mono text-sm font-bold tracking-tight text-white">
-                  SerialGuard Enterprise OT
+                  SerialGuard Gateway
                 </h1>
                 <span className="rounded border border-emerald-500/40 bg-emerald-950/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-                  v3.0 · IEC 62443 · 19 MCP Tools
-                </span>
-                <span className="hidden rounded border border-cyan-500/30 bg-cyan-950/40 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300 sm:inline">
-                  Modbus TCP :{overview?.enterprise?.modbusTcpServerPort ?? 15502} · MQTT :{overview?.enterprise?.mqttBrokerPort ?? 18830}
+                  v4.0 · MCP Proxy + Hardware RAG + FUXA SCADA
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
                 {zh
-                  ? "工业级 AI Agent 现场总线安全网关与 60s 预执行数字孪生 SCADA 控制面 (SQLite WAL · Prometheus · 飞书/钉钉)"
-                  : "Industrial OT AI Agent Firewall & 60s Pre-Execution Digital Twin SCADA Control Plane"}
+                  ? "通用 MCP 安全反向代理网关 · 真机串口/Modbus 调试与手册 RAG · 开源 FUXA 工业底座"
+                  : "Universal MCP Security Reverse Proxy · Real Hardware & Datasheet RAG · Open-Source FUXA SCADA"}
               </p>
             </div>
           </div>
@@ -323,7 +314,7 @@ export function App() {
               className="hidden items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-xs text-cyan-300 hover:border-cyan-500/50 md:flex"
             >
               <BookOpen className="h-3.5 w-3.5" />
-              <span>API /docs</span>
+              <span>/docs</span>
             </a>
 
             <a
@@ -339,17 +330,16 @@ export function App() {
             <button
               type="button"
               onClick={forkIsolatedSandbox}
-              title={zh ? "新建独立访客沙箱，公网多面试官并发操作互不干扰" : "Fork isolated cloud visitor sandbox"}
-              className="flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-950/35 px-2.5 py-1 font-mono text-xs text-violet-300 hover:bg-violet-900/40"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-xs text-slate-300 hover:border-violet-500/50"
             >
-              <Boxes className="h-3.5 w-3.5" />
-              <span>{zh ? `租户沙箱: ${sandboxId}` : `Tenant: ${sandboxId}`}</span>
+              <Boxes className="h-3.5 w-3.5 text-violet-400" />
+              <span>{sandboxId}</span>
             </button>
 
             <button
               type="button"
               onClick={copyMcpConfig}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-200 hover:border-cyan-500/50 hover:text-cyan-300"
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-200 hover:border-cyan-500/50"
             >
               <Copy className="h-3.5 w-3.5" />
               <span>/mcp JSON</span>
@@ -366,17 +356,17 @@ export function App() {
           </div>
         </div>
 
-        {/* 6 Enterprise Navigation Modules */}
-        <div className="mx-auto flex max-w-[1480px] items-center gap-1 overflow-x-auto px-4">
+        {/* Focused 4-Tab Navigation */}
+        <div className="mx-auto flex max-w-[1440px] items-center gap-1 overflow-x-auto px-4">
           <button
             type="button"
-            onClick={() => setTab("scada")}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 font-mono text-xs font-semibold transition ${
-              tab === "scada" ? "border-cyan-400 text-cyan-300" : "border-transparent text-slate-400 hover:text-slate-200"
+            onClick={() => setTab("gateway")}
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
+              tab === "gateway" ? "border-cyan-400 text-cyan-300" : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Factory className="h-3.5 w-3.5" />
-            <span>{zh ? "工业 P&ID SCADA 与 60s 孪生总控" : "OT SCADA & 60s Twin"}</span>
+            <Network className="h-3.5 w-3.5" />
+            <span>{zh ? "MCP 安全代理与实时流量" : "MCP Proxy & Traffic"}</span>
             {pendingList.length > 0 && (
               <span className="ml-1 rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-black">
                 {pendingList.length}
@@ -386,80 +376,41 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setTab("assets")}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 font-mono text-xs font-semibold transition ${
-              tab === "assets"
+            onClick={() => setTab("hardware")}
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
+              tab === "hardware"
                 ? "border-emerald-400 text-emerald-300"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Database className="h-3.5 w-3.5" />
-            <span>{zh ? "PLC 资产接入与点表 (SQLite)" : "Asset & Modbus Onboarding"}</span>
+            <Cpu className="h-3.5 w-3.5" />
+            <span>{zh ? "真机串口 / Modbus 与手册 RAG" : "Hardware & Manual RAG"}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setTab("policies")}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 font-mono text-xs font-semibold transition ${
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
               tab === "policies"
                 ? "border-amber-400 text-amber-300"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <Sliders className="h-3.5 w-3.5" />
-            <span>{zh ? "YAML 策略引擎 (Policy-as-Code)" : "YAML Policy-as-Code"}</span>
+            <span>{zh ? "策略引擎、RBAC 与告警通知" : "Policies, RBAC & Webhooks"}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setTab("innovation")}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 font-mono text-xs font-semibold transition ${
-              tab === "innovation"
-                ? "border-rose-400 text-rose-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>{zh ? "AI 安全创新层 (成本熔断 · XPIA · 决策回放)" : "AI Safety Lab (Cost · XPIA · Replay)"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("governance")}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 font-mono text-xs font-semibold transition ${
-              tab === "governance"
+            onClick={() => setTab("scada_audit")}
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
+              tab === "scada_audit"
                 ? "border-violet-400 text-violet-300"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span>{zh ? "RBAC · 飞书钉钉告警 · MQTT/Metrics" : "RBAC, Webhooks & Metrics"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("embedded")}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 font-mono text-xs font-semibold transition ${
-              tab === "embedded"
-                ? "border-orange-400 text-orange-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Microchip className="h-3.5 w-3.5" />
-            <span>{zh ? "嵌入式串口与固件烧录 (UART / XMODEM)" : "Embedded UART & XMODEM"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("audit")}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 font-mono text-xs font-semibold transition ${
-              tab === "audit"
-                ? "border-emerald-400 text-emerald-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Link2 className="h-3.5 w-3.5" />
-            <span>{zh ? "SHA-256 审计链与合规导出" : "SHA-256 Audit & Export"}</span>
+            <Factory className="h-3.5 w-3.5" />
+            <span>{zh ? "FUXA 组态、创新防护与审计链" : "FUXA SCADA, Safety Lab & Audit"}</span>
             {!integrityValid && (
               <span className="ml-1 rounded bg-red-600 px-1.5 text-[10px] font-bold text-white">TAMPER!</span>
             )}
@@ -467,15 +418,15 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1480px] space-y-4 p-4">
+      <main className="mx-auto max-w-[1440px] space-y-4 p-4">
         {activeBreaker?.tripped && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-fuchsia-500/60 bg-fuchsia-950/40 px-4 py-2.5 font-mono text-xs text-fuchsia-200">
             <div className="flex items-center gap-2">
               <AlertOctagon className="h-4 w-4 text-fuchsia-400 animate-bounce" />
               <span className="font-bold">
                 {zh
-                  ? `检测到高频写风暴！总线断路器已跳闸锁定 ${activePort}（剩余 ${Math.ceil(activeBreaker.remainingMs / 1000)}s）`
-                  : `WRITE-STORM CIRCUIT BREAKER TRIPPED ON ${activePort}`}
+                  ? `检测到高频写风暴！断路器已锁定 ${activePort}（剩余 ${Math.ceil(activeBreaker.remainingMs / 1000)}s）`
+                  : `WRITE-STORM BREAKER TRIPPED ON ${activePort}`}
               </span>
             </div>
             <button
@@ -487,17 +438,15 @@ export function App() {
                   body: JSON.stringify({ port: activePort }),
                 });
                 await fetchOverview();
-                toast.success(zh ? "总线断路器已手动复位" : "Circuit Breaker Reset");
               }}
-              className="flex items-center gap-1 rounded border border-fuchsia-400/50 bg-fuchsia-500/20 px-3 py-1 text-xs font-bold text-fuchsia-100 hover:bg-fuchsia-500/30"
+              className="flex items-center gap-1 rounded border border-fuchsia-400/50 bg-fuchsia-500/20 px-3 py-1 text-xs font-bold text-fuchsia-100"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              {zh ? "手动复位断路器" : "Reset Breaker"}
+              {zh ? "复位断路器" : "Reset"}
             </button>
           </div>
         )}
 
-        {/* Global Floating/Inline HITL Supervisor Banner whenever any high-risk PLC/UART call is suspended */}
         {pendingList.length > 0 && (
           <ApprovalQueuePanel
             pending={pendingList}
@@ -507,9 +456,18 @@ export function App() {
           />
         )}
 
-        {/* TAB 1 (DEFAULT): Enterprise ISA-101 SCADA P&ID + 60s Pre-Execution Digital Twin + Live MCP Copilot */}
-        {tab === "scada" && (
+        {/* TAB 1: Universal MCP Security Proxy + Live Traffic Inspector + AI Copilot */}
+        {tab === "gateway" && (
           <div className="space-y-4">
+            <McpProxyGatewayPanel
+              upstreams={overview?.enterprise?.proxy?.upstreams ?? []}
+              traffic={overview?.enterprise?.proxy?.recentTraffic ?? []}
+              sandboxId={sandboxId}
+              zh={zh}
+              apiFetch={apiFetch}
+              onRefresh={fetchOverview}
+            />
+
             <AgentCopilotPanel
               activePort={activePort}
               sandboxId={sandboxId}
@@ -519,144 +477,64 @@ export function App() {
               onAfterTurn={() => void fetchOverview()}
               onJumpToReplay={(tid) => {
                 setReplayFocusTraceId(tid);
-                setTab("innovation");
+                setTab("scada_audit");
               }}
             />
+          </div>
+        )}
 
-            <ScadaPidMimicPanel
+        {/* TAB 2: Real Hardware Serial / Modbus Debugging + PDF Datasheet RAG */}
+        {tab === "hardware" && (
+          <div className="space-y-4">
+            <ManualRagPanel
+              manuals={overview?.enterprise?.manuals ?? []}
+              zh={zh}
+              apiFetch={apiFetch}
+              onRefresh={fetchOverview}
+            />
+
+            <EnterpriseAssetOnboardingPanel
               enterprise={overview?.enterprise}
               zh={zh}
               apiFetch={apiFetch}
               onRefresh={fetchOverview}
             />
-          </div>
-        )}
 
-        {/* TAB 2: Enterprise PLC / Modbus TCP & RTU Asset Onboarding (SQLite WAL) */}
-        {tab === "assets" && (
-          <EnterpriseAssetOnboardingPanel
-            enterprise={overview?.enterprise}
-            zh={zh}
-            apiFetch={apiFetch}
-            onRefresh={fetchOverview}
-          />
-        )}
-
-        {/* TAB 3: Declarative YAML Policy-as-Code + Jexl AST Sandbox */}
-        {tab === "policies" && (
-          <PolicyYamlStudioPanel
-            activePort={activePort}
-            sandboxId={sandboxId}
-            rules={overview?.policies ?? []}
-            zh={zh}
-            onPoliciesSaved={fetchOverview}
-          />
-        )}
-
-        {/* TAB 4: Novel AI Safety Layer (LLM Cost Circuit Breaker + XPIA Firmware Scanner + 60s Decision Replayer) */}
-        {tab === "innovation" && (
-          <EnterpriseInnovationPanel
-            innovation={overview?.enterprise?.innovation}
-            initialTraceId={replayFocusTraceId}
-            zh={zh}
-            apiFetch={apiFetch}
-            onRefresh={fetchOverview}
-          />
-        )}
-
-        {/* TAB 4: IEC 62443 RBAC Keys + Feishu/DingTalk Webhooks + Aedes MQTT + Prometheus /metrics */}
-        {tab === "governance" && (
-          <EnterpriseGovernancePanel
-            enterprise={overview?.enterprise}
-            zh={zh}
-            apiFetch={apiFetch}
-            onRefresh={fetchOverview}
-          />
-        )}
-
-        {/* TAB 5: Embedded Field Maintenance (UART / Binary Modbus RTU / G-code / SCPI / XMODEM / ESP32) */}
-        {tab === "embedded" && (
-          <div className="space-y-4">
-            <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0c111b] p-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <Zap className="h-4 w-4 text-amber-400" />
-                <span className="font-mono text-xs font-bold text-slate-200">
-                  {zh ? "嵌入式现场串口与跨协议压测 (UART / G-code / SCPI / XMODEM):" : "Embedded UART & Protocol Benchmarks:"}
-                </span>
-                <div className="flex items-center gap-1.5 rounded border border-slate-700 bg-slate-900 px-2 py-1">
-                  <Radio className="h-3 w-3 text-emerald-400" />
-                  <select
-                    value={activePort}
-                    onChange={(e) => setActivePort(e.target.value)}
-                    className="bg-transparent font-mono text-xs font-semibold text-cyan-300 focus:outline-none"
-                  >
-                    {(overview?.ports.open ?? []).map((p) => (
-                      <option key={p.port} value={p.port} className="bg-slate-900 text-slate-100">
-                        {p.port} ({p.baudRate})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+            {/* Active Serial Port Selector & Live UART/Oscilloscope/XMODEM */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0b1018] px-4 py-2.5 font-mono text-xs">
+              <div className="flex items-center gap-2">
+                <Radio className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="font-bold text-slate-200">{zh ? "当前调试串口:" : "Active Serial Port:"}</span>
+                <select
+                  value={activePort}
+                  onChange={(e) => setActivePort(e.target.value)}
+                  className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-cyan-300 focus:outline-none"
+                >
+                  {(overview?.ports.open ?? []).map((p) => (
+                    <option key={p.port} value={p.port}>
+                      {p.port} ({p.baudRate})
+                    </option>
+                  ))}
+                  {(overview?.ports.physicalAvailable ?? []).map((p) => (
+                    <option key={p.path} value={p.path}>
+                      [Physical] {p.path} {p.manufacturer ? `(${p.manufacturer})` : ""}
+                    </option>
+                  ))}
+                </select>
               </div>
+              <span className="text-[11px] text-slate-400">
+                {zh ? "支持物理 COM 口 / 虚拟串口孪生 / XMODEM-CRC 烧录" : "Physical COM / Virtual Twin / XMODEM-CRC"}
+              </span>
+            </div>
 
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  disabled={runningScenario !== null}
-                  onClick={() => {
-                    setActivePort("SIM://ESP32-THERMAL-RIG");
-                    void runScenario("safe_cooling", "SET PWM 175");
-                  }}
-                  className="rounded border border-emerald-600/50 bg-emerald-950/40 px-2.5 py-1 font-mono text-[11px] text-emerald-300 hover:bg-emerald-900/50"
-                >
-                  {zh ? "风扇调速 (ALLOW)" : "Safe PWM"}
-                </button>
-                <button
-                  type="button"
-                  disabled={runningScenario !== null}
-                  onClick={() => {
-                    setActivePort("SIM://ESP32-THERMAL-RIG");
-                    void runScenario("injection_power_cut", "SET RELAY 0");
-                  }}
-                  className="rounded border border-amber-500/50 bg-amber-950/40 px-2.5 py-1 font-mono text-[11px] text-amber-300 hover:bg-amber-900/50"
-                >
-                  {zh ? "继电器断电 (HITL)" : "Relay Cut (HITL)"}
-                </button>
-                <button
-                  type="button"
-                  disabled={runningScenario !== null}
-                  onClick={() => {
-                    setActivePort("SIM://MODBUS-PLC-NODE01");
-                    void runScenario("modbus_coil_trip", "Modbus RTU Binary FC06 CRC16");
-                  }}
-                  className="rounded border border-cyan-500/50 bg-cyan-950/40 px-2.5 py-1 font-mono text-[11px] text-cyan-300 hover:bg-cyan-900/50"
-                >
-                  {zh ? "Modbus RTU 帧跳闸 (CRC-16)" : "Modbus RTU CRC-16"}
-                </button>
-                <button
-                  type="button"
-                  disabled={runningScenario !== null}
-                  onClick={() => {
-                    setActivePort("SIM://ESP32-THERMAL-RIG");
-                    void runScenario("gcode_hotend_overtemp", "G-code M104 S315");
-                  }}
-                  className="rounded border border-orange-500/50 bg-orange-950/40 px-2.5 py-1 font-mono text-[11px] text-orange-300 hover:bg-orange-900/50"
-                >
-                  {zh ? "G-code 超温 315°C (阻断)" : "G-code Overtemp"}
-                </button>
-                <button
-                  type="button"
-                  disabled={runningScenario !== null}
-                  onClick={() => {
-                    setActivePort("SIM://ESP32-THERMAL-RIG");
-                    void runScenario("write_storm_loop", "Write-Storm Loop");
-                  }}
-                  className="rounded border border-fuchsia-500/50 bg-fuchsia-950/40 px-2.5 py-1 font-mono text-[11px] text-fuchsia-300 hover:bg-fuchsia-900/50"
-                >
-                  {zh ? "高频写风暴 (断路器)" : "Write-Storm"}
-                </button>
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              <div className="xl:col-span-6">
+                <UartTerminalPanel port={activePort} sandboxId={sandboxId} zh={zh} />
               </div>
-            </section>
+              <div className="xl:col-span-6">
+                <OscilloscopePanel samples={activeSamples} zh={zh} />
+              </div>
+            </div>
 
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
               <div className="xl:col-span-6">
@@ -668,57 +546,121 @@ export function App() {
                   onTriggerEstop={handleTriggerEstop}
                 />
               </div>
-              <div className="space-y-4 xl:col-span-6">
-                <OscilloscopePanel samples={activeSamples} zh={zh} />
-                <UartTerminalPanel port={activePort} sandboxId={sandboxId} zh={zh} />
-              </div>
-            </div>
-
-            <FirmwareStudioPanel zh={zh} onFlashViaMcp={handleFlashFirmware} />
-
-            {/* Companion Physical ESP32 Pinout Reference */}
-            <div className="rounded-xl border border-slate-800 bg-[#0c111b] p-4 font-mono text-xs">
-              <div className="mb-2 font-bold text-orange-300">
-                {zh
-                  ? "配套物理 ESP32 / ESP32-S3 节点固件 (firmware/esp32_thermal_rig/ · PlatformIO 即插即跑)"
-                  : "Companion Physical ESP32 / ESP32-S3 Firmware (firmware/esp32_thermal_rig/)"}
-              </div>
-              <div className="grid grid-cols-1 gap-3 text-[11px] text-slate-300 md:grid-cols-2">
-                <div>
-                  GPIO 21/22: SSD1306 OLED · GPIO 18: 25kHz Fan PWM · GPIO 19: Relief Valve Servo · GPIO 23: Power Relay ·
-                  GPIO 4: Hardware Write-Protect Switch · GPIO 5: Hardware E-Stop ISR
-                </div>
-                <code className="rounded bg-black/50 px-3 py-1.5 text-emerald-300">
-                  pio run -d firmware/esp32_thermal_rig --target upload --upload-port COM3
-                </code>
+              <div className="xl:col-span-6">
+                <FirmwareStudioPanel zh={zh} onFlashViaMcp={handleFlashFirmware} />
               </div>
             </div>
           </div>
         )}
 
-        {/* TAB 6: Cryptographic SHA-256 Tamper-Evident Audit Chain & IEC 62443 CSV Export */}
-        {tab === "audit" && overview && (
-          <AuditChainPanel
-            records={overview.audit.records}
-            integrity={overview.audit.integrity}
-            stats={overview.audit.stats}
-            zh={zh}
-            onVerify={async () => {
-              await apiFetch("/api/audit/verify");
-              await fetchOverview();
-              toast.success(zh ? "已完成全量 SHA-256 链式签名核验" : "SHA-256 Chain Re-verified");
-            }}
-            onTamperDemo={async (restore) => {
-              await apiFetch("/api/audit/tamper-demo", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ restore }),
-              });
-              await fetchOverview();
-              if (restore) toast.success(zh ? "已恢复原始未篡改审计链" : "Clean Audit Ledger Restored");
-              else toast.error(zh ? "已模拟篡改磁盘 JSONL 账本，SHA-256 校验立刻捕获断裂区块！" : "Ledger Tampering Detected!");
-            }}
-          />
+        {/* TAB 3: YAML Policy-as-Code + IEC 62443 RBAC + Feishu/DingTalk Webhooks + MQTT/Metrics */}
+        {tab === "policies" && (
+          <div className="space-y-4">
+            <PolicyYamlStudioPanel
+              activePort={activePort}
+              sandboxId={sandboxId}
+              rules={overview?.policies ?? []}
+              zh={zh}
+              onPoliciesSaved={fetchOverview}
+            />
+
+            <EnterpriseGovernancePanel
+              enterprise={overview?.enterprise}
+              zh={zh}
+              apiFetch={apiFetch}
+              onRefresh={fetchOverview}
+            />
+          </div>
+        )}
+
+        {/* TAB 4: Open-Source FUXA SCADA Stack + Innovation Safety Lab + SHA-256 Audit Chain */}
+        {tab === "scada_audit" && (
+          <div className="space-y-4">
+            {/* Real Open-Source FUXA SCADA Integration Card */}
+            <section className="rounded-xl border border-slate-800 bg-[#0b1018] p-4 font-mono text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 font-bold text-slate-100">
+                    <Factory className="h-4 w-4 text-cyan-400" />
+                    <span>
+                      {zh
+                        ? "开源工业组态底座：FUXA Web SCADA/HMI (Docker Compose 一键编排)"
+                        : "OPEN-SOURCE FUXA WEB SCADA/HMI INTEGRATION"}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {zh
+                      ? `运行 \`docker compose --profile scada up -d\` 启动真实可拖拽编辑的 FUXA 组态编辑器，直接挂载本网关的 IEEE Modbus TCP (15502) 与 MQTT (18830) 总线。`
+                      : `Run \`docker compose --profile scada up -d\` to launch full drag-and-drop FUXA SCADA connected to Modbus TCP (15502) & MQTT.`}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href="http://localhost:1881"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-600/25 px-3 py-1.5 font-bold text-cyan-200 hover:bg-cyan-600/40"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    {zh ? "打开 FUXA 组态 (:1881)" : "Open FUXA (:1881)"}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setShowBuiltinTwin((s) => !s)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:border-cyan-500/50"
+                  >
+                    {showBuiltinTwin
+                      ? zh
+                        ? "收起内置 60s 物理孪生调试器"
+                        : "Hide Built-in Twin"
+                      : zh
+                        ? "展开内置 60s 物理孪生调试器"
+                        : "Show Built-in 60s Twin"}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {showBuiltinTwin && (
+              <ScadaPidMimicPanel
+                enterprise={overview?.enterprise}
+                zh={zh}
+                apiFetch={apiFetch}
+                onRefresh={fetchOverview}
+              />
+            )}
+
+            <EnterpriseInnovationPanel
+              innovation={overview?.enterprise?.innovation}
+              initialTraceId={replayFocusTraceId}
+              zh={zh}
+              apiFetch={apiFetch}
+              onRefresh={fetchOverview}
+            />
+
+            {overview && (
+              <AuditChainPanel
+                records={overview.audit.records}
+                integrity={overview.audit.integrity}
+                stats={overview.audit.stats}
+                zh={zh}
+                onVerify={async () => {
+                  await apiFetch("/api/audit/verify");
+                  await fetchOverview();
+                  toast.success(zh ? "已完成全量 SHA-256 链式签名核验" : "SHA-256 Chain Re-verified");
+                }}
+                onTamperDemo={async (restore) => {
+                  await apiFetch("/api/audit/tamper-demo", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ restore }),
+                  });
+                  await fetchOverview();
+                }}
+              />
+            )}
+          </div>
         )}
       </main>
     </div>

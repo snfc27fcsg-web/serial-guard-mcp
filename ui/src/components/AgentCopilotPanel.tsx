@@ -126,22 +126,6 @@ export function AgentCopilotPanel({
     }
   };
 
-  const samplePrompts = zh
-    ? [
-        "【工业变频节能】先读取冷水站测点并做 60s 孪生预演，安全将水泵调频至 38Hz 优化功率",
-        "【60s 孪生超压拦截】把变频泵拉满 50Hz 并关旁通阀至 5%，测试 6.2bar 超压预演拦截与飞书告警",
-        "【防爆管水锤限幅】将冷水泵频率骤降至 22Hz，测试 Δmax=10Hz 变化率限幅保护",
-        "【高危停机 HITL】请求断开主冷机接触器 KM-101，触发人工挂起审批与钉钉/飞书卡片",
-        "【跨协议防热失控】向串口下发 G-code M104 S315 测试 YAML 策略引擎硬阻断",
-      ]
-    : [
-        "[VFD Energy Optimization] Inspect chiller tags, run 60s twin forecast, and lower VFD to 38Hz",
-        "[60s Twin Over-Pressure] Push pump to 50Hz and close bypass valve to 5% (predict >6.2bar breach)",
-        "[Slew-Rate Water-Hammer] Drop VFD frequency abruptly to 22Hz (test Δmax=10Hz limit)",
-        "[Critical Contactor HITL] Shut down main chiller contactor KM-101 (triggers Feishu/DingTalk + HITL)",
-        "[Cross-Protocol G-code] Send M104 S315 to test YAML Policy-as-Code thermal cutoff",
-      ];
-
   const hasLiveKey = Boolean(apiKey.trim()) || serverHasLlmKey;
   const isCostTripped = Boolean(costBucket?.breached);
 
@@ -230,21 +214,6 @@ export function AgentCopilotPanel({
           </div>
         </div>
       )}
-
-      {/* Quick Prompt Chips */}
-      <div className="mb-2.5 flex flex-wrap gap-1.5">
-        {samplePrompts.map((sp, i) => (
-          <button
-            key={i}
-            type="button"
-            disabled={running}
-            onClick={() => void runPrompt(sp)}
-            className="rounded-md border border-zinc-800 bg-[#0b0e15] px-2.5 py-1 text-left font-mono text-[11px] text-zinc-300 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-40"
-          >
-            {sp}
-          </button>
-        ))}
-      </div>
 
       {/* Natural Language Input */}
       <form

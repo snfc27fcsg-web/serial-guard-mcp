@@ -17,6 +17,7 @@ export interface DecodedHardwareCommand {
   protocol: HardwareProtocolKind;
   isMutating: boolean;
   raw: string;
+  rawUpper: string;
   // UART / MCU extracted fields
   verb: string;
   target: string;
@@ -149,6 +150,7 @@ export function decodeHardwareCommand(rawInput: string, toolName = "serial_send"
     protocol: "unknown",
     isMutating: false,
     raw,
+    rawUpper: norm,
     verb: "",
     target: "",
     pwm: null,

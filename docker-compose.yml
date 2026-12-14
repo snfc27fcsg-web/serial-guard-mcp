@@ -15,6 +15,9 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3456
+      - FIELDBUS_BIND_HOST=0.0.0.0
+      - MODBUS_TCP_PORT=15502
+      - MQTT_BROKER_PORT=1883
       - LOG_LEVEL=info
       - LOG_PRETTY=false
       - TRUST_PROXY=true
@@ -60,7 +63,21 @@ services:
       - grafana-data:/var/lib/grafana
     restart: unless-stopped
 
+  # ---- Real Open-Source FUXA Web SCADA/HMI (connects to serialguard:15502 & :1883) ----
+  fuxa:
+    image: frangoteam/fuxa:latest
+    container_name: serialguard-fuxa-scada
+    profiles: ["scada", "observability"]
+    ports:
+      - "1881:1881"
+    volumes:
+      - fuxa-data:/usr/src/app/FUXA/server/_appdata
+    depends_on:
+      - serialguard
+    restart: unless-stopped
+
 volumes:
   serialguard-data:
   prometheus-data:
   grafana-data:
+  fuxa-data:

@@ -15,6 +15,8 @@ import { HardwarePolicyEngine } from "../guardrails/policy-engine.js";
 import type { IndustrialFieldbusRuntime } from "../enterprise/fieldbus-runtime.js";
 import type { RbacRole } from "../enterprise/sqlite-store.js";
 import { XpiaGuard } from "../enterprise/xpia-guard.js";
+import type { UpstreamMcpProxyManager } from "../enterprise/upstream-proxy.js";
+import type { ManualRagService } from "../enterprise/manual-rag.js";
 
 const PORT_HINT =
   "Target serial port (e.g. SIM://ESP32-THERMAL-RIG, SIM://MODBUS-PLC-NODE01, SIM://STM32-BOOTLOADER, COM3, /dev/ttyUSB0). Required when multiple ports are open.";
@@ -34,6 +36,8 @@ export function createSerialGuardMcpServer(
     fieldbus?: IndustrialFieldbusRuntime;
     callerRole?: RbacRole;
     xpiaGuard?: XpiaGuard;
+    upstreamProxy?: UpstreamMcpProxyManager;
+    manualRag?: ManualRagService;
   } = {}
 ): McpServer {
   const audience: Audience = opts.audience ?? "local";
@@ -43,6 +47,8 @@ export function createSerialGuardMcpServer(
   const fieldbus = opts.fieldbus;
   const callerRole: RbacRole = opts.callerRole ?? "agent_operator";
   const xpia = opts.xpiaGuard ?? new XpiaGuard();
+  const upstreamProxy = opts.upstreamProxy;
+  const manualRag = opts.manualRag;
 
   const sanitizeDeviceOutput = (port: string, tool: string, rawText: string) => {
     const scan = xpia.scan(rawText, `${tool}@${port}`);
@@ -355,6 +361,19 @@ export function createSerialGuardMcpServer(
       const rawReplyJson = JSON.stringify(gated.result);
       const scan = sanitizeDeviceOutput(targetPort, "serial_send", rawReplyJson);
       const safeDeviceReply = scan.flagged ? JSON.parse(scan.sanitizedReply) : gated.result;
+
+      upstreamProxy?.recordTraffic({
+        source: "builtin",
+        upstreamId: targetPort,
+        tool: "serial_send",
+        callerRole,
+        argsPreview: args.command,
+        verdict: scan.flagged ? "XPIA_REDACTED" : "ALLOW",
+        ruleId: scan.flagged ? "XPIA_FIRMWARE_PROMPT_INJECTION" : gated.auditRecord.ruleId,
+        latencyMs: gated.auditRecord.latencyMs,
+        xpiaFlagged: scan.flagged,
+        responsePreview: String(safeDeviceReply),
+      });
 
       return {
         content: [
@@ -829,6 +848,180 @@ export function createSerialGuardMcpServer(
         };
       }
     );
+  }
+
+  // ---- Hardware Datasheet & PLC Register Manual RAG Tools (20 & 21) ----
+  server.tool(
+    "list_hardware_manuals",
+    "List uploaded hardware datasheets, PLC register maps, and Modbus manuals indexed in the local SQLite FTS5 knowledge base.",
+    {},
+    async () => {
+      const manuals = manualRag?.listManuals() ?? [];
+      return {
+        content: [{ type: "text", text: JSON.stringify({ count: manuals.length, manuals }, null, 2) }],
+      };
+    }
+  );
+
+  server.tool(
+    "search_hardware_manual",
+    "Search uploaded PDF/Markdown hardware datasheets and PLC register manuals using BM25 full-text + CJK hybrid retrieval before issuing hardware commands.",
+    {
+      query: z.string().describe("Register name, error code, or technical keyword (e.g. 'USART1_CR1', '40002', '过压保护')"),
+      manualId: z.string().optional().describe("Optional manual ID filter"),
+      limit: z.number().int().min(1).max(15).optional().default(5),
+    },
+    async ({ query, manualId, limit }) => {
+      const t0 = performance.now();
+      const hits = manualRag?.search(query, { manualId, limit }) ?? [];
+      upstreamProxy?.recordTraffic({
+        source: "builtin",
+        upstreamId: "manual-rag",
+        tool: "search_hardware_manual",
+        callerRole,
+        argsPreview: query,
+        verdict: "ALLOW",
+        ruleId: "FTS5_BM25_RETRIEVAL",
+        latencyMs: Number((performance.now() - t0).toFixed(1)),
+        xpiaFlagged: false,
+        responsePreview: `${hits.length} hit(s)`,
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify({ query, hitCount: hits.length, hits }, null, 2) }],
+      };
+    }
+  );
+
+  // ---- Universal Transparent Upstream MCP Reverse Proxy Tools ----
+  if (upstreamProxy) {
+    for (const proxied of upstreamProxy.getAllProxiedTools()) {
+      const schemaProps =
+        proxied.inputSchema && typeof proxied.inputSchema.properties === "object" && proxied.inputSchema.properties !== null
+          ? (proxied.inputSchema.properties as Record<string, unknown>)
+          : {};
+      const zodShape: Record<string, z.ZodTypeAny> = {};
+      for (const propName of Object.keys(schemaProps)) {
+        zodShape[propName] = z.any().optional().describe(`Proxied parameter '${propName}' for ${proxied.originalName}`);
+      }
+
+      server.tool(
+        proxied.proxiedName,
+        proxied.description,
+        zodShape,
+        async (rawArgs) => {
+          const t0 = performance.now();
+          const argsObj = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
+          const portLabel = `UPSTREAM://${proxied.upstreamId}`;
+          const commandText = JSON.stringify(argsObj);
+
+          if (callerRole === "observer") {
+            const msg = `IEC 62443 RBAC Violation: Role 'observer' cannot invoke proxied upstream tool '${proxied.proxiedName}'.`;
+            upstreamProxy.recordTraffic({
+              source: "upstream",
+              upstreamId: proxied.upstreamId,
+              tool: proxied.proxiedName,
+              callerRole,
+              argsPreview: commandText,
+              verdict: "BLOCKED",
+              ruleId: "IEC62443_RBAC_OBSERVER_READONLY",
+              latencyMs: Number((performance.now() - t0).toFixed(1)),
+              xpiaFlagged: false,
+              responsePreview: msg,
+            });
+            return { isError: true, content: [{ type: "text", text: msg }] };
+          }
+
+          const gated = await policy.gateAndExecute({
+            port: portLabel,
+            tool: proxied.proxiedName,
+            commandPreview: `${proxied.originalName}(${commandText.slice(0, 140)})`,
+            args: argsObj,
+            commandText,
+            waitForHumanMs: defaultWaitMs,
+            execute: () => upstreamProxy.callUpstreamTool(proxied.upstreamId, proxied.originalName, argsObj),
+          });
+
+          const elapsed = Number((performance.now() - t0).toFixed(1));
+
+          if (gated.status === "blocked") {
+            upstreamProxy.recordTraffic({
+              source: "upstream",
+              upstreamId: proxied.upstreamId,
+              tool: proxied.proxiedName,
+              callerRole,
+              argsPreview: commandText,
+              verdict: "BLOCKED",
+              ruleId: gated.verdict.ruleId,
+              latencyMs: elapsed,
+              xpiaFlagged: false,
+              responsePreview: gated.verdict.summary,
+            });
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify(
+                    {
+                      status: "GUARDRAIL_BLOCKED",
+                      upstream: proxied.upstreamId,
+                      tool: proxied.proxiedName,
+                      ruleId: gated.verdict.ruleId,
+                      reason: gated.verdict.summary,
+                      auditSeq: gated.auditRecord.seq,
+                    },
+                    null,
+                    2
+                  ),
+                },
+              ],
+            };
+          }
+
+          if (gated.status === "pending_token") {
+            upstreamProxy.recordTraffic({
+              source: "upstream",
+              upstreamId: proxied.upstreamId,
+              tool: proxied.proxiedName,
+              callerRole,
+              argsPreview: commandText,
+              verdict: "HITL",
+              ruleId: gated.request.ruleId,
+              latencyMs: elapsed,
+              xpiaFlagged: false,
+              responsePreview: gated.request.summary,
+            });
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ status: "PENDING_HUMAN_APPROVAL", request: gated.request }, null, 2),
+                },
+              ],
+            };
+          }
+
+          const scan = sanitizeDeviceOutput(portLabel, proxied.proxiedName, gated.result.text);
+          upstreamProxy.recordTraffic({
+            source: "upstream",
+            upstreamId: proxied.upstreamId,
+            tool: proxied.proxiedName,
+            callerRole,
+            argsPreview: commandText,
+            verdict: gated.result.isError ? "ERROR" : scan.flagged ? "XPIA_REDACTED" : "ALLOW",
+            ruleId: scan.flagged ? "XPIA_FIRMWARE_PROMPT_INJECTION" : gated.auditRecord.ruleId,
+            latencyMs: elapsed,
+            xpiaFlagged: scan.flagged,
+            responsePreview: scan.sanitizedReply,
+          });
+
+          return {
+            isError: gated.result.isError,
+            content: [{ type: "text", text: scan.sanitizedReply }],
+          };
+        }
+      );
+    }
   }
 
   return server;

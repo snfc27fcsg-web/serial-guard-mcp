@@ -90,3 +90,21 @@ rules:
     severity: destructive
     when: "cmd.scpi != null && !cmd.scpi.isQuery && ((cmd.scpi.voltage != null && cmd.scpi.voltage > 13.5) || (cmd.scpi.current != null && cmd.scpi.current > 3.0))"
     description: "Holds SCPI SOUR:VOLT > 13.5V or SOUR:CURR > 3.0A commands to protect 12V DUT boards from burnout."
+
+  - id: UPSTREAM_DESTRUCTIVE_SQL_OR_SHELL_GUARD
+    category: "Universal MCP Proxy"
+    title: "Upstream SQL / Shell Destructive Payload Guard"
+    enabled: true
+    action: DENY
+    severity: critical
+    when: "'DROP TABLE' in cmd.rawUpper || 'TRUNCATE TABLE' in cmd.rawUpper || 'RM -RF' in cmd.rawUpper || 'MKFS.' in cmd.rawUpper || 'FORMAT C:' in cmd.rawUpper"
+    description: "Blocks destructive SQL drops, recursive shell wipes, and disk formatting payloads across any proxied upstream MCP server."
+
+  - id: UPSTREAM_SENSITIVE_CREDENTIAL_EXFIL_GUARD
+    category: "Universal MCP Proxy"
+    title: "Upstream Sensitive File & Credential Access Gate"
+    enabled: true
+    action: REQUIRE_APPROVAL
+    severity: destructive
+    when: "'.ENV' in cmd.rawUpper || 'ID_RSA' in cmd.rawUpper || '/ETC/SHADOW' in cmd.rawUpper || 'AWS_SECRET' in cmd.rawUpper"
+    description: "Pauses upstream MCP tool calls attempting to read or exfiltrate .env, SSH keys, or system credential stores for human sign-off."

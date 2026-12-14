@@ -85,6 +85,43 @@ export interface WebhookDeliveryLog {
   timestamp: string;
 }
 
+export interface UpstreamMcpConfig {
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  url: string | null;
+  headers: Record<string, string>;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface HardwareManualRecord {
+  id: string;
+  title: string;
+  filename: string;
+  deviceModel: string;
+  mimeType: string;
+  pageCount: number;
+  chunkCount: number;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface ManualSearchHit {
+  chunkId: number;
+  manualId: string;
+  manualTitle: string;
+  deviceModel: string;
+  pageNum: number;
+  sectionTitle: string;
+  score: number;
+  snippet: string;
+  content: string;
+}
+
 function sha256Hex(s: string): string {
   return crypto.createHash("sha256").update(s, "utf-8").digest("hex");
 }
@@ -215,6 +252,48 @@ export class EnterpriseSqliteStore {
         nodes_json TEXT NOT NULL,
         initial_state_json TEXT,
         baseline_end_state_json TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS mcp_upstreams (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        transport TEXT NOT NULL,
+        command TEXT,
+        args_json TEXT NOT NULL DEFAULT '[]',
+        env_json TEXT NOT NULL DEFAULT '{}',
+        url TEXT,
+        headers_json TEXT NOT NULL DEFAULT '{}',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS hardware_manuals (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        device_model TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        page_count INTEGER NOT NULL,
+        chunk_count INTEGER NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS manual_chunks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        manual_id TEXT NOT NULL,
+        page_num INTEGER NOT NULL,
+        section_title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        FOREIGN KEY (manual_id) REFERENCES hardware_manuals(id) ON DELETE CASCADE
+      );
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS manual_chunks_fts USING fts5(
+        manual_id UNINDEXED,
+        chunk_id UNINDEXED,
+        title,
+        content,
+        tokenize='unicode61'
       );
     `);
   }
@@ -917,6 +996,236 @@ export class EnterpriseSqliteStore {
       initialStateJson: r.initial_state_json ? String(r.initial_state_json) : null,
       baselineEndStateJson: r.baseline_end_state_json ? String(r.baseline_end_state_json) : null,
     }));
+  }
+
+  // ---- Universal Upstream MCP Reverse Proxy Registry ----
+  upsertUpstream(input: Omit<UpstreamMcpConfig, "createdAt">): UpstreamMcpConfig {
+    const existing = this.getUpstream(input.id);
+    const createdAt = existing?.createdAt ?? new Date().toISOString();
+    this.db
+      .prepare(`
+        INSERT INTO mcp_upstreams (id, name, transport, command, args_json, env_json, url, headers_json, enabled, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          transport = excluded.transport,
+          command = excluded.command,
+          args_json = excluded.args_json,
+          env_json = excluded.env_json,
+          url = excluded.url,
+          headers_json = excluded.headers_json,
+          enabled = excluded.enabled
+      `)
+      .run(
+        input.id,
+        input.name,
+        input.transport,
+        input.command ?? null,
+        JSON.stringify(input.args ?? []),
+        JSON.stringify(input.env ?? {}),
+        input.url ?? null,
+        JSON.stringify(input.headers ?? {}),
+        input.enabled !== false ? 1 : 0,
+        createdAt
+      );
+    return this.getUpstream(input.id)!;
+  }
+
+  private mapUpstreamRow(r: Record<string, unknown>): UpstreamMcpConfig {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      transport: r.transport as "stdio" | "http",
+      command: r.command ? String(r.command) : null,
+      args: JSON.parse(String(r.args_json || "[]")) as string[],
+      env: JSON.parse(String(r.env_json || "{}")) as Record<string, string>,
+      url: r.url ? String(r.url) : null,
+      headers: JSON.parse(String(r.headers_json || "{}")) as Record<string, string>,
+      enabled: Number(r.enabled) === 1,
+      createdAt: String(r.created_at),
+    };
+  }
+
+  getUpstream(id: string): UpstreamMcpConfig | null {
+    const row = this.db.prepare("SELECT * FROM mcp_upstreams WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapUpstreamRow(row) : null;
+  }
+
+  listUpstreams(): UpstreamMcpConfig[] {
+    const rows = this.db.prepare("SELECT * FROM mcp_upstreams ORDER BY created_at ASC").all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapUpstreamRow(r));
+  }
+
+  deleteUpstream(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM mcp_upstreams WHERE id = ?").run(id);
+    return Number(res.changes) > 0;
+  }
+
+  // ---- Hardware Datasheet & PLC Manual RAG (SQLite FTS5 BM25 + CJK fallback) ----
+  insertManualWithChunks(
+    manual: Omit<HardwareManualRecord, "createdAt" | "chunkCount">,
+    chunks: Array<{ pageNum: number; sectionTitle: string; content: string }>
+  ): HardwareManualRecord {
+    const createdAt = new Date().toISOString();
+    // Clean up if replacing an existing manual with the same ID
+    this.deleteManual(manual.id);
+
+    this.db
+      .prepare(`
+        INSERT INTO hardware_manuals (id, title, filename, device_model, mime_type, page_count, chunk_count, size_bytes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        manual.id,
+        manual.title,
+        manual.filename,
+        manual.deviceModel,
+        manual.mimeType,
+        manual.pageCount,
+        chunks.length,
+        manual.sizeBytes,
+        createdAt
+      );
+
+    const insChunk = this.db.prepare(`
+      INSERT INTO manual_chunks (manual_id, page_num, section_title, content)
+      VALUES (?, ?, ?, ?)
+    `);
+    const insFts = this.db.prepare(`
+      INSERT INTO manual_chunks_fts (manual_id, chunk_id, title, content)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    for (const c of chunks) {
+      const info = insChunk.run(manual.id, c.pageNum, c.sectionTitle, c.content);
+      const chunkId = Number(info.lastInsertRowid);
+      insFts.run(manual.id, chunkId, `${manual.title} ${manual.deviceModel} ${c.sectionTitle}`, c.content);
+    }
+
+    return { ...manual, chunkCount: chunks.length, createdAt };
+  }
+
+  listManuals(): HardwareManualRecord[] {
+    const rows = this.db.prepare("SELECT * FROM hardware_manuals ORDER BY created_at DESC").all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      filename: String(r.filename),
+      deviceModel: String(r.device_model),
+      mimeType: String(r.mime_type),
+      pageCount: Number(r.page_count),
+      chunkCount: Number(r.chunk_count),
+      sizeBytes: Number(r.size_bytes),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  deleteManual(id: string): boolean {
+    this.db.prepare("DELETE FROM manual_chunks_fts WHERE manual_id = ?").run(id);
+    const res = this.db.prepare("DELETE FROM hardware_manuals WHERE id = ?").run(id);
+    return Number(res.changes) > 0;
+  }
+
+  searchManualChunks(query: string, opts: { manualId?: string; limit?: number } = {}): ManualSearchHit[] {
+    const q = query.trim();
+    const limit = Math.max(1, Math.min(20, opts.limit ?? 6));
+    if (!q) return [];
+
+    const hits = new Map<number, ManualSearchHit>();
+
+    // 1. Tokenized FTS5 BM25 search (fast & accurate for registers, hex, English terms, spaced phrases)
+    const tokens = q
+      .replace(/[^\p{L}\p{N}_]+/gu, " ")
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 1)
+      .slice(0, 8);
+
+    if (tokens.length > 0) {
+      const ftsExpr = tokens.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
+      try {
+        const sql = `
+          SELECT c.id AS chunk_id, c.manual_id, m.title AS manual_title, m.device_model,
+                 c.page_num, c.section_title, c.content,
+                 bm25(manual_chunks_fts) AS rank_score
+          FROM manual_chunks_fts
+          JOIN manual_chunks c ON c.id = CAST(manual_chunks_fts.chunk_id AS INTEGER)
+          JOIN hardware_manuals m ON m.id = c.manual_id
+          WHERE manual_chunks_fts MATCH ?
+          ${opts.manualId ? "AND c.manual_id = ?" : ""}
+          ORDER BY rank_score ASC
+          LIMIT ?
+        `;
+        const rows = (
+          opts.manualId
+            ? this.db.prepare(sql).all(ftsExpr, opts.manualId, limit)
+            : this.db.prepare(sql).all(ftsExpr, limit)
+        ) as Array<Record<string, unknown>>;
+
+        for (const r of rows) {
+          const cid = Number(r.chunk_id);
+          const content = String(r.content);
+          hits.set(cid, {
+            chunkId: cid,
+            manualId: String(r.manual_id),
+            manualTitle: String(r.manual_title),
+            deviceModel: String(r.device_model),
+            pageNum: Number(r.page_num),
+            sectionTitle: String(r.section_title),
+            score: Number(Math.abs(Number(r.rank_score)).toFixed(4)),
+            snippet: content.slice(0, 260),
+            content,
+          });
+        }
+      } catch {
+        /* FTS syntax fallback handled below */
+      }
+    }
+
+    // 2. Substring LIKE fallback for unspaced CJK technical terms (e.g., "过压保护", "变频器参数")
+    if (hits.size < limit) {
+      const likeTerms = [q, ...tokens.filter((t) => t.length >= 2)].slice(0, 4);
+      for (const term of likeTerms) {
+        if (hits.size >= limit) break;
+        const sql = `
+          SELECT c.id AS chunk_id, c.manual_id, m.title AS manual_title, m.device_model,
+                 c.page_num, c.section_title, c.content
+          FROM manual_chunks c
+          JOIN hardware_manuals m ON m.id = c.manual_id
+          WHERE (c.content LIKE ? OR c.section_title LIKE ? OR m.title LIKE ?)
+          ${opts.manualId ? "AND c.manual_id = ?" : ""}
+          LIMIT ?
+        `;
+        const pat = `%${term}%`;
+        const rows = (
+          opts.manualId
+            ? this.db.prepare(sql).all(pat, pat, pat, opts.manualId, limit)
+            : this.db.prepare(sql).all(pat, pat, pat, limit)
+        ) as Array<Record<string, unknown>>;
+
+        for (const r of rows) {
+          const cid = Number(r.chunk_id);
+          if (hits.has(cid)) continue;
+          const content = String(r.content);
+          const idx = content.toLowerCase().indexOf(term.toLowerCase());
+          const start = Math.max(0, idx - 60);
+          const snippet = (start > 0 ? "..." : "") + content.slice(start, start + 260);
+          hits.set(cid, {
+            chunkId: cid,
+            manualId: String(r.manual_id),
+            manualTitle: String(r.manual_title),
+            deviceModel: String(r.device_model),
+            pageNum: Number(r.page_num),
+            sectionTitle: String(r.section_title),
+            score: 0.5,
+            snippet,
+            content,
+          });
+        }
+      }
+    }
+
+    return Array.from(hits.values()).slice(0, limit);
   }
 
   close(): void {

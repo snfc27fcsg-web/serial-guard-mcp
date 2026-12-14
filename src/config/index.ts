@@ -92,7 +92,7 @@ export const config: AppConfig = {
   env: (str("NODE_ENV", "production") as AppConfig["env"]) || "production",
   http: {
     port: num("PORT", 3456),
-    requestBodyLimit: str("HTTP_BODY_LIMIT", "8mb"),
+    requestBodyLimit: str("HTTP_BODY_LIMIT", "20mb"),
     trustProxy: bool("TRUST_PROXY", false),
   },
   fieldbus: {

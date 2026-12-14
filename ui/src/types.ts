@@ -343,6 +343,63 @@ export interface EnterpriseInnovationSummary {
   traces: DecisionTraceSummary[];
 }
 
+export interface UpstreamMcpStatus {
+  config: {
+    id: string;
+    name: string;
+    transport: "stdio" | "http";
+    command: string | null;
+    args: string[];
+    url: string | null;
+    enabled: boolean;
+    createdAt: string;
+  };
+  connected: boolean;
+  lastError: string | null;
+  latencyMs: number | null;
+  toolCount: number;
+  tools: Array<{ originalName: string; proxiedName: string; description: string }>;
+}
+
+export interface TrafficEvent {
+  id: string;
+  ts: string;
+  source: "builtin" | "upstream";
+  upstreamId: string;
+  tool: string;
+  callerRole: string;
+  argsPreview: string;
+  verdict: "ALLOW" | "BLOCKED" | "HITL" | "XPIA_REDACTED" | "ERROR";
+  ruleId: string;
+  latencyMs: number;
+  xpiaFlagged: boolean;
+  responsePreview: string;
+}
+
+export interface HardwareManualRecord {
+  id: string;
+  title: string;
+  filename: string;
+  deviceModel: string;
+  mimeType: string;
+  pageCount: number;
+  chunkCount: number;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface ManualSearchHit {
+  chunkId: number;
+  manualId: string;
+  manualTitle: string;
+  deviceModel: string;
+  pageNum: number;
+  sectionTitle: string;
+  score: number;
+  snippet: string;
+  content: string;
+}
+
 export interface EnterpriseOverviewPayload {
   sqlitePath: string;
   modbusTcpServerPort: number;
@@ -357,6 +414,11 @@ export interface EnterpriseOverviewPayload {
     deliveries: WebhookDeliveryLog[];
   };
   innovation?: EnterpriseInnovationSummary;
+  proxy?: {
+    upstreams: UpstreamMcpStatus[];
+    recentTraffic: TrafficEvent[];
+  };
+  manuals?: HardwareManualRecord[];
 }
 
 export interface OverviewResponse {
