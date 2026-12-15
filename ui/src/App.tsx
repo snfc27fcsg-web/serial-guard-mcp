@@ -25,6 +25,7 @@ import {
   Wrench,
   CheckCircle2,
   AlertTriangle,
+  History,
 } from "lucide-react";
 import type {
   LiveAssetRuntimeSnapshot,
@@ -36,6 +37,7 @@ import type {
 } from "./types";
 import { ExecutiveOverviewPanel } from "./components/ExecutiveOverviewPanel";
 import { QuickConnectWizardModal } from "./components/QuickConnectWizardModal";
+import { HistoryCenterPanel } from "./components/HistoryCenterPanel";
 import { McpProxyGatewayPanel } from "./components/McpProxyGatewayPanel";
 import { ManualRagPanel } from "./components/ManualRagPanel";
 import { EnterpriseAssetOnboardingPanel } from "./components/EnterpriseAssetOnboardingPanel";
@@ -51,7 +53,7 @@ import { AuditChainPanel } from "./components/AuditChainPanel";
 import { AgentCopilotPanel } from "./components/AgentCopilotPanel";
 import { PolicyYamlStudioPanel } from "./components/PolicyYamlStudioPanel";
 
-type TabId = "overview" | "gateway_ops" | "workbench" | "lab";
+type TabId = "overview" | "workbench" | "gateway_ops" | "history" | "lab";
 
 function getInitialSandboxId(): string {
   const existing = sessionStorage.getItem("sg_sandbox_id");
@@ -304,6 +306,7 @@ export function App() {
   };
 
   const pendingList = overview?.approvals.pending ?? [];
+  const historyTotalCount = (overview?.approvals.recent.length ?? 0) + (overview?.audit.records.length ?? 0);
   const activeTwin = overview?.twins[activePort];
   const activeSamples = overview?.histories[activePort] ?? [];
   const activeBreaker = overview?.circuitBreakers[activePort];
@@ -449,6 +452,19 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => setTab("workbench")}
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
+              tab === "workbench"
+                ? "border-emerald-400 text-emerald-300"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Cpu className="h-3.5 w-3.5" />
+            <span>{zh ? "硬件协同工作台" : "Hardware Workbench"}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTab("gateway_ops")}
             className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
               tab === "gateway_ops"
@@ -467,15 +483,20 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setTab("workbench")}
+            onClick={() => setTab("history")}
             className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
-              tab === "workbench"
-                ? "border-emerald-400 text-emerald-300"
+              tab === "history"
+                ? "border-sky-400 text-sky-300"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Cpu className="h-3.5 w-3.5" />
-            <span>{zh ? "硬件协同工作台" : "Hardware Workbench"}</span>
+            <History className="h-3.5 w-3.5" />
+            <span>{zh ? "历史记录" : "History"}</span>
+            {historyTotalCount > 0 && (
+              <span className="ml-1 rounded-full border border-slate-700 bg-slate-800 px-1.5 text-[10px] text-slate-300">
+                {historyTotalCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -583,14 +604,18 @@ export function App() {
           />
         )}
 
-        {/* TAB 1: Executive Posture & 30s Scenario Theater */}
+        {/* TAB 1: Executive Posture & 30s Scenario Theater & Live Hardware Twin */}
         {tab === "overview" && (
           overview ? (
             <ExecutiveOverviewPanel
               overview={overview}
+              activePort={activePort}
+              activeTwin={activeTwin}
               zh={zh}
               apiFetch={apiFetch}
               onRefresh={fetchOverview}
+              onToggleGpioLock={handleToggleGpioLock}
+              onTriggerEstop={handleTriggerEstop}
               onNavigate={setTab}
               onOpenQuickConnect={() => setQuickConnectOpen(true)}
             />
@@ -792,12 +817,22 @@ export function App() {
 
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
               <div className="xl:col-span-6">
-                <ManualRagPanel
-                  manuals={overview?.enterprise?.manuals ?? []}
+                <WokwiTwinPanel
+                  port={activePort}
+                  twin={activeTwin}
                   zh={zh}
-                  apiFetch={apiFetch}
-                  onRefresh={fetchOverview}
+                  onToggleGpioLock={handleToggleGpioLock}
+                  onTriggerEstop={handleTriggerEstop}
                 />
+              </div>
+              <div className="xl:col-span-6">
+                <OscilloscopePanel samples={activeSamples} zh={zh} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              <div className="xl:col-span-6">
+                <UartTerminalPanel port={activePort} sandboxId={sandboxId} zh={zh} />
               </div>
               <div className="xl:col-span-6">
                 <AgentCopilotPanel
@@ -817,16 +852,35 @@ export function App() {
 
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
               <div className="xl:col-span-6">
-                <UartTerminalPanel port={activePort} sandboxId={sandboxId} zh={zh} />
+                <ManualRagPanel
+                  manuals={overview?.enterprise?.manuals ?? []}
+                  zh={zh}
+                  apiFetch={apiFetch}
+                  onRefresh={fetchOverview}
+                />
               </div>
               <div className="xl:col-span-6">
-                <OscilloscopePanel samples={activeSamples} zh={zh} />
+                <FirmwareStudioPanel zh={zh} onFlashViaMcp={handleFlashFirmware} />
               </div>
             </div>
           </div>
         )}
 
-        {/* TAB 4: SCADA & Safety Lab (Asset Onboarding + FUXA + Twin + Firmware + Replay + Audit Chain) */}
+        {/* TAB 4: Unified History & Audit Center */}
+        {tab === "history" && overview && (
+          <HistoryCenterPanel
+            overview={overview}
+            zh={zh}
+            apiFetch={apiFetch}
+            onRefresh={fetchOverview}
+            onJumpToReplay={(tid) => {
+              setReplayFocusTraceId(tid);
+              setTab("lab");
+            }}
+          />
+        )}
+
+        {/* TAB 5: SCADA & Safety Lab (Asset Onboarding + FUXA + Twin + Replay + Audit Chain) */}
         {tab === "lab" && (
           <div className="space-y-4">
             <EnterpriseAssetOnboardingPanel
@@ -890,21 +944,6 @@ export function App() {
                 onRefresh={fetchOverview}
               />
             )}
-
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-              <div className="xl:col-span-6">
-                <WokwiTwinPanel
-                  port={activePort}
-                  twin={activeTwin}
-                  zh={zh}
-                  onToggleGpioLock={handleToggleGpioLock}
-                  onTriggerEstop={handleTriggerEstop}
-                />
-              </div>
-              <div className="xl:col-span-6">
-                <FirmwareStudioPanel zh={zh} onFlashViaMcp={handleFlashFirmware} />
-              </div>
-            </div>
 
             <EnterpriseInnovationPanel
               innovation={overview?.enterprise?.innovation}

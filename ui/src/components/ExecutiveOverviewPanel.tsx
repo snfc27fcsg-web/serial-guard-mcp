@@ -17,8 +17,10 @@ import {
   Flame,
   CheckCircle2,
   AlertTriangle,
+  History,
 } from "lucide-react";
-import type { OverviewResponse } from "../types";
+import type { HardwareTwinSnapshot, OverviewResponse } from "../types";
+import { WokwiTwinPanel } from "./WokwiTwinPanel";
 
 interface ExecutiveReportPayload {
   generatedAt: string;
@@ -61,18 +63,26 @@ interface ExecutiveReportPayload {
 
 interface Props {
   overview: OverviewResponse;
+  activePort: string;
+  activeTwin?: HardwareTwinSnapshot;
   zh: boolean;
   apiFetch: (url: string, init?: RequestInit) => Promise<Response>;
   onRefresh: () => Promise<void>;
-  onNavigate: (tab: "overview" | "gateway_ops" | "workbench" | "lab") => void;
+  onToggleGpioLock: (locked: boolean) => void;
+  onTriggerEstop: (reset: boolean) => void;
+  onNavigate: (tab: "overview" | "workbench" | "gateway_ops" | "history" | "lab") => void;
   onOpenQuickConnect: () => void;
 }
 
 export function ExecutiveOverviewPanel({
   overview,
+  activePort,
+  activeTwin,
   zh,
   apiFetch,
   onRefresh,
+  onToggleGpioLock,
+  onTriggerEstop,
   onNavigate,
   onOpenQuickConnect,
 }: Props) {
@@ -506,6 +516,41 @@ export function ExecutiveOverviewPanel({
         )}
       </section>
 
+      {/* 3.5 Hardware-in-the-Loop Live Digital Twin & Physical Interlocks */}
+      <section className="space-y-2.5 rounded-xl border border-emerald-500/30 bg-[#0b1018] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-emerald-400" />
+            <span className="font-bold text-slate-100">
+              {zh
+                ? "软硬结合：实时硬件靶机与物理安全互锁 (Hardware-in-the-Loop)"
+                : "HARDWARE-IN-THE-LOOP: LIVE DIGITAL TWIN & PHYSICAL INTERLOCKS"}
+            </span>
+            <span className="rounded border border-emerald-500/30 bg-emerald-950/50 px-2 py-0.5 text-[10px] text-emerald-300">
+              {zh
+                ? `物理 COM 口: ${overview.ports.physicalAvailable.length} 个 · 联动靶机: ${activePort}`
+                : `Physical COM: ${overview.ports.physicalAvailable.length} · Active: ${activePort}`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate("workbench")}
+            className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-900/40"
+          >
+            <span>{zh ? "进入硬件工作台连接真机" : "Open Hardware Workbench"}</span>
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
+
+        <WokwiTwinPanel
+          port={activePort}
+          twin={activeTwin}
+          zh={zh}
+          onToggleGpioLock={onToggleGpioLock}
+          onTriggerEstop={onTriggerEstop}
+        />
+      </section>
+
       {/* 4. Recent Security Timeline & Role-Based Workspace Shortcuts */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <section className="rounded-xl border border-slate-800 bg-[#0b1018] p-4 lg:col-span-7">
@@ -515,10 +560,10 @@ export function ExecutiveOverviewPanel({
             </span>
             <button
               type="button"
-              onClick={() => onNavigate("lab")}
+              onClick={() => onNavigate("history")}
               className="flex items-center gap-1 text-[11px] text-cyan-400 hover:underline"
             >
-              {zh ? "查看完整审计链" : "Full Audit Chain"}
+              {zh ? "查看完整历史记录" : "Full History Center"}
               <ArrowRight className="h-3 w-3" />
             </button>
           </div>
@@ -594,6 +639,25 @@ export function ExecutiveOverviewPanel({
                 <div className="font-bold text-slate-100">{zh ? "硬件协同工作台" : "Hardware Workbench"}</div>
                 <div className="text-[11px] text-slate-400">
                   {zh ? "手册 RAG 检索 + AI 副驾 + 真机串口与示波器" : "Manual RAG + AI Copilot + UART & Oscilloscope"}
+                </div>
+              </div>
+            </div>
+            <ArrowRight className="h-4 w-4 text-slate-500" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate("history")}
+            className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-[#080c14] p-3 text-left hover:border-amber-500/50"
+          >
+            <div className="flex items-center gap-2.5">
+              <History className="h-4 w-4 text-amber-400" />
+              <div>
+                <div className="font-bold text-slate-100">{zh ? "全景历史记录中心" : "History & Audit Center"}</div>
+                <div className="text-[11px] text-slate-400">
+                  {zh
+                    ? `审批历史 (${overview.approvals.recent.length}) · 指令审计 (${overview.audit.records.length}) · 策略版本`
+                    : `Approvals (${overview.approvals.recent.length}) · Commands (${overview.audit.records.length}) · Revisions`}
                 </div>
               </div>
             </div>
