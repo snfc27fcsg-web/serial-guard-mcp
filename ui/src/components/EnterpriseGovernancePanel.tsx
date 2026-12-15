@@ -29,7 +29,9 @@ export function EnterpriseGovernancePanel({ enterprise, zh, apiFetch, onRefresh 
   const [newlyIssuedRawKey, setNewlyIssuedRawKey] = useState<string | null>(null);
 
   // Webhook State
-  const [whName, setWhName] = useState("OT 安全值班群 (飞书机器人)");
+  const [whName, setWhName] = useState(() =>
+    zh ? "OT 安全值班群 (飞书机器人)" : "OT SecOps Duty Group (Feishu Bot)"
+  );
   const [whProvider, setWhProvider] = useState<WebhookProvider>("feishu");
   const [whUrl, setWhUrl] = useState("local://feishu-secops-bot");
   const [whSecret, setWhSecret] = useState("sec_hmac_2026_ot");
@@ -62,13 +64,20 @@ export function EnterpriseGovernancePanel({ enterprise, zh, apiFetch, onRefresh 
           ? "已签发 IEC 62443 分级 API 密钥（明文仅展示一次，库内仅存 SHA-256 摘要）"
           : "Issued IEC 62443 RBAC API Key (SHA-256 hashed in SQLite)"
       );
+    } else if (!res.ok && res.status !== 403) {
+      toast.error(data.message || data.error || (zh ? "签发密钥失败" : "Failed to issue key"));
     }
   };
 
   const handleRevokeKey = async (id: string) => {
-    await apiFetch(`/api/enterprise/rbac/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await onRefresh();
-    toast.info(zh ? "该 API Key 已吊销，后续携带该凭证的 MCP 调用将被 401 拒绝" : "API Key Revoked");
+    const res = await apiFetch(`/api/enterprise/rbac/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (res.ok) {
+      await onRefresh();
+      toast.info(zh ? "该 API Key 已吊销，后续携带该凭证的 MCP 调用将被 401 拒绝" : "API Key Revoked");
+    } else if (res.status !== 403) {
+      const data = await res.json().catch(() => ({}));
+      toast.error(data.message || data.error || (zh ? "吊销密钥失败" : "Failed to revoke key"));
+    }
   };
 
   const handleAddWebhook = async (e: React.FormEvent) => {
@@ -84,16 +93,24 @@ export function EnterpriseGovernancePanel({ enterprise, zh, apiFetch, onRefresh 
         events: ["hitl.created", "twin.blocked", "webhook.test"],
       }),
     });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
       await onRefresh();
       toast.success(zh ? "已新增企业 IM 告警审批通道" : "Enterprise Webhook Channel Added");
+    } else if (res.status !== 403) {
+      toast.error(data.message || data.error || (zh ? "添加通道失败" : "Failed to add webhook"));
     }
   };
 
   const handleDeleteWebhook = async (id: string) => {
-    await apiFetch(`/api/enterprise/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await onRefresh();
-    toast.info(zh ? "已移除 Webhook 通道" : "Webhook Channel Deleted");
+    const res = await apiFetch(`/api/enterprise/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (res.ok) {
+      await onRefresh();
+      toast.info(zh ? "已移除 Webhook 通道" : "Webhook Channel Deleted");
+    } else if (res.status !== 403) {
+      const data = await res.json().catch(() => ({}));
+      toast.error(data.message || data.error || (zh ? "移除通道失败" : "Failed to delete webhook"));
+    }
   };
 
   const handleTestWebhooks = async () => {
@@ -154,9 +171,9 @@ export function EnterpriseGovernancePanel({ enterprise, zh, apiFetch, onRefresh 
               onChange={(e) => setKeyRole(e.target.value as RbacRole)}
               className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-amber-300 md:col-span-3"
             >
-              <option value="observer">observer (只读巡检)</option>
-              <option value="agent_operator">agent_operator (受控Agent)</option>
-              <option value="ot_supervisor">ot_supervisor (值班长)</option>
+              <option value="observer">{zh ? "observer (只读巡检)" : "observer (Read-Only)"}</option>
+              <option value="agent_operator">{zh ? "agent_operator (受控Agent)" : "agent_operator (Scoped Agent)"}</option>
+              <option value="ot_supervisor">{zh ? "ot_supervisor (值班长)" : "ot_supervisor (OT Supervisor)"}</option>
             </select>
             <input
               value={keyZones}
@@ -194,38 +211,42 @@ export function EnterpriseGovernancePanel({ enterprise, zh, apiFetch, onRefresh 
             </div>
           )}
 
-          <div className="max-h-[240px] overflow-y-auto rounded-lg border border-slate-800 bg-[#080c14]">
+          <div className="max-h-[240px] overflow-auto rounded-lg border border-slate-800 bg-[#080c14]">
             <table className="w-full text-left text-[11px]">
               <thead className="bg-slate-900 text-[10px] text-slate-400">
                 <tr>
-                  <th className="px-2.5 py-1.5">Name</th>
-                  <th className="px-2.5 py-1.5">Role</th>
-                  <th className="px-2.5 py-1.5">Prefix</th>
-                  <th className="px-2.5 py-1.5">Status</th>
-                  <th className="px-2.5 py-1.5" />
+                  <th className="px-2 py-1.5">Name</th>
+                  <th className="px-2 py-1.5">Role</th>
+                  <th className="px-2 py-1.5">Prefix</th>
+                  <th className="px-2 py-1.5">Status</th>
+                  <th className="px-2 py-1.5 text-right">{zh ? "操作" : "Action"}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
                 {(enterprise?.apiKeys ?? []).map((k) => (
                   <tr key={k.id}>
-                    <td className="px-2.5 py-1.5 font-semibold text-slate-200">{k.name}</td>
-                    <td className="px-2.5 py-1.5">
+                    <td className="max-w-[110px] truncate px-2 py-1.5 font-semibold text-slate-200" title={k.name}>
+                      {k.name}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-1.5">
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-cyan-300">{k.role}</span>
                     </td>
-                    <td className="px-2.5 py-1.5 text-slate-400">{k.keyPrefix}...</td>
-                    <td className="px-2.5 py-1.5">
+                    <td className="max-w-[110px] truncate px-2 py-1.5 text-slate-400" title={`${k.keyPrefix}...`}>
+                      {k.keyPrefix}...
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-1.5">
                       {k.revoked ? (
                         <span className="text-red-400">REVOKED</span>
                       ) : (
                         <span className="text-emerald-400">ACTIVE</span>
                       )}
                     </td>
-                    <td className="px-2.5 py-1.5 text-right">
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right">
                       {!k.revoked && (
                         <button
                           type="button"
                           onClick={() => void handleRevokeKey(k.id)}
-                          className="rounded border border-red-500/40 bg-red-950/30 px-2 py-0.5 text-[10px] text-red-300 hover:bg-red-900/50"
+                          className="whitespace-nowrap rounded border border-red-500/40 bg-red-950/30 px-2 py-0.5 text-[10px] text-red-300 hover:bg-red-900/50"
                         >
                           {zh ? "吊销" : "Revoke"}
                         </button>
@@ -282,9 +303,9 @@ export function EnterpriseGovernancePanel({ enterprise, zh, apiFetch, onRefresh 
               onChange={(e) => setWhProvider(e.target.value as WebhookProvider)}
               className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-cyan-300 md:col-span-3"
             >
-              <option value="feishu">飞书卡片 (Feishu)</option>
-              <option value="dingtalk">钉钉加签 (DingTalk)</option>
-              <option value="wecom">企业微信 (WeCom)</option>
+              <option value="feishu">{zh ? "飞书卡片 (Feishu)" : "Feishu Interactive Card"}</option>
+              <option value="dingtalk">{zh ? "钉钉加签 (DingTalk)" : "DingTalk Signed Bot"}</option>
+              <option value="wecom">{zh ? "企业微信 (WeCom)" : "WeCom (Enterprise WeChat)"}</option>
               <option value="slack">Slack BlockKit</option>
               <option value="generic-hmac">SIEM HMAC-SHA256</option>
             </select>

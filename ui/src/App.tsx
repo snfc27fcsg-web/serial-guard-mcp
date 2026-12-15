@@ -82,15 +82,25 @@ export function App() {
   const [portBusy, setPortBusy] = useState(false);
 
   const apiFetch = useCallback(
-    (url: string, init: RequestInit = {}) => {
+    async (url: string, init: RequestInit = {}) => {
       const headers = new Headers(init.headers || {});
       headers.set("x-sandbox-session", sandboxId);
       if (authToken.trim()) {
         headers.set("Authorization", `Bearer ${authToken.trim()}`);
       }
-      return fetch(url, { ...init, headers });
+      const res = await fetch(url, { ...init, headers });
+      if (res.status === 403) {
+        try {
+          const body = (await res.clone().json()) as { message?: string; reason?: string; error?: string };
+          const msg = body?.message || body?.reason || body?.error || "Forbidden";
+          toast.error(zh ? `权限不足 (403): ${msg}` : `RBAC Forbidden (403): ${msg}`);
+        } catch {
+          toast.error(zh ? "权限不足 (403)" : "RBAC Forbidden (403)");
+        }
+      }
+      return res;
     },
-    [sandboxId, authToken]
+    [sandboxId, authToken, zh]
   );
 
   const fetchOverview = useCallback(async () => {
@@ -518,50 +528,76 @@ export function App() {
       </header>
 
       {showAuthModal && (
-        <div className="border-b border-cyan-500/30 bg-[#0d1422] px-4 py-3 font-mono text-xs">
-          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
-            <div className="text-slate-300">
-              <span className="font-bold text-cyan-300">{zh ? "身份与访问控制 (RBAC Session):" : "RBAC Identity:"}</span>{" "}
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 font-mono text-xs backdrop-blur-sm"
+          onClick={() => setShowAuthModal(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-xl border border-cyan-500/50 bg-[#0d1422] p-5 shadow-2xl shadow-cyan-950/60"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <div className="flex items-center gap-2 font-bold text-cyan-300">
+                <KeyRound className="h-4 w-4" />
+                <span>{zh ? "身份与访问控制 (RBAC Session)" : "RBAC Identity & Bearer Token"}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAuthModal(false)}
+                className="rounded border border-slate-700 px-2 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="mb-3 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 text-slate-300">
               {whoami
                 ? `${whoami.keyName} (${whoami.role}) · Zones: [${whoami.allowedZones.join(", ")}] · Mode: ${whoami.authMode}`
                 : zh
                   ? "未认证，请输入 sgk_* API Key 或 Master Token"
                   : "Unauthenticated — enter sgk_* or Master Token"}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = authInput.trim();
+                if (trimmed) sessionStorage.setItem("sg_auth_token", trimmed);
+                else sessionStorage.removeItem("sg_auth_token");
+                setAuthToken(trimmed);
+                setShowAuthModal(false);
+              }}
+              className="space-y-3"
+            >
               <input
                 type="password"
+                autoFocus
                 value={authInput}
                 onChange={(e) => setAuthInput(e.target.value)}
                 placeholder="sgk_... or SERIAL_GUARD_TOKEN"
-                className="w-64 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-100 focus:border-cyan-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-cyan-500 focus:outline-none"
               />
-              <button
-                type="button"
-                onClick={() => {
-                  const trimmed = authInput.trim();
-                  if (trimmed) sessionStorage.setItem("sg_auth_token", trimmed);
-                  else sessionStorage.removeItem("sg_auth_token");
-                  setAuthToken(trimmed);
-                  setShowAuthModal(false);
-                }}
-                className="rounded border border-emerald-500/50 bg-emerald-600/25 px-3 py-1 font-bold text-emerald-200 hover:bg-emerald-600/40"
-              >
-                {zh ? "应用 Token" : "Apply Token"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  sessionStorage.removeItem("sg_auth_token");
-                  setAuthInput("");
-                  setAuthToken("");
-                  setShowAuthModal(false);
-                }}
-                className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-slate-300 hover:bg-slate-800"
-              >
-                {zh ? "清除" : "Clear"}
-              </button>
-            </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sessionStorage.removeItem("sg_auth_token");
+                    setAuthInput("");
+                    setAuthToken("");
+                    setShowAuthModal(false);
+                  }}
+                  className="rounded border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:bg-slate-800"
+                >
+                  {zh ? "清除" : "Clear"}
+                </button>
+                <button
+                  type="submit"
+                  className="rounded border border-emerald-500/50 bg-emerald-600/25 px-3.5 py-1.5 font-bold text-emerald-200 hover:bg-emerald-600/40"
+                >
+                  {zh ? "应用 Token" : "Apply Token"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -832,7 +868,7 @@ export function App() {
 
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
               <div className="xl:col-span-6">
-                <UartTerminalPanel port={activePort} sandboxId={sandboxId} zh={zh} />
+                <UartTerminalPanel port={activePort} sandboxId={sandboxId} authToken={authToken} zh={zh} />
               </div>
               <div className="xl:col-span-6">
                 <AgentCopilotPanel

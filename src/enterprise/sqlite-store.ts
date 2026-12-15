@@ -1213,14 +1213,30 @@ export class EnterpriseSqliteStore {
         for (const r of rows) {
           const cid = Number(r.chunk_id);
           const content = String(r.content);
+          const sectionTitle = String(r.section_title);
+          let score = Number(Math.abs(Number(r.rank_score) || 0).toFixed(4));
+          if (score < 0.0001) {
+            // Small-corpus IDF in SQLite FTS5 can evaluate bm25() to 0; fall back to TF-weighted score
+            const hay = `${sectionTitle} ${content}`.toLowerCase();
+            let tf = 0;
+            for (const t of tokens) {
+              const needle = t.toLowerCase();
+              let idx = hay.indexOf(needle);
+              while (idx !== -1) {
+                tf += 1;
+                idx = hay.indexOf(needle, idx + needle.length);
+              }
+            }
+            score = Number((0.6 + Math.min(1.4, tf * 0.15)).toFixed(4));
+          }
           hits.set(cid, {
             chunkId: cid,
             manualId: String(r.manual_id),
             manualTitle: String(r.manual_title),
             deviceModel: String(r.device_model),
             pageNum: Number(r.page_num),
-            sectionTitle: String(r.section_title),
-            score: Number(Math.abs(Number(r.rank_score)).toFixed(4)),
+            sectionTitle,
+            score,
             snippet: content.slice(0, 260),
             content,
           });
@@ -1273,7 +1289,9 @@ export class EnterpriseSqliteStore {
       }
     }
 
-    return Array.from(hits.values()).slice(0, limit);
+    return Array.from(hits.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
   }
 
   // ---- Persistent MCP Traffic Log (survives process restarts) ----

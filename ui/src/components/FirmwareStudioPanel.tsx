@@ -103,15 +103,17 @@ export function FirmwareStudioPanel({ zh, onFlashViaMcp }: Props) {
             </div>
           ) : (
             <div className="space-y-2.5 font-mono text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-zinc-200">{fileName}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 truncate font-bold text-zinc-200" title={fileName}>
+                  {fileName}
+                </span>
                 {report.valid ? (
-                  <span className="flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300 border border-emerald-500/40">
+                  <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-emerald-500/40 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
                     <ShieldCheck className="h-3.5 w-3.5" />
                     CHECKSUM PASS
                   </span>
                 ) : (
-                  <span className="flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 text-[11px] font-bold text-red-300 border border-red-500/40">
+                  <span className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-red-500/40 bg-red-500/20 px-2 py-0.5 text-[11px] font-bold text-red-300">
                     <AlertTriangle className="h-3.5 w-3.5" />
                     CHECKSUM CORRUPTED
                   </span>

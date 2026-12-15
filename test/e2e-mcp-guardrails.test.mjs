@@ -456,7 +456,7 @@ await srv.connect(new StdioServerTransport());
     assert.equal(mountRes.upstream.toolCount, 2);
 
     // Connect fresh MCP client to verify dynamic proxied tools are exposed
-    const proxyClient = new Client({ name: "proxy-tester", version: "4.0.0" });
+    const proxyClient = new Client({ name: "proxy-tester", version: "5.1.0" });
     const proxyTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`));
     await proxyClient.connect(proxyTransport);
     try {
@@ -531,10 +531,10 @@ USART1_CR1 (0x4001100C): Bit 13 UE (USART enable), Bit 3 TE (Transmitter enable)
     // STAGE 10: 4-Role Enterprise Hardening (Zone RBAC, Rollback, Callback, Runner, Report)
     // =========================================================================
     const verData = await (await fetch(`${baseUrl}/version`)).json();
-    assert.match(verData.version, /4\.0\.0/);
+    assert.match(verData.version, /5\.1\.0/);
     assert.equal(verData.mcpTools, 21);
     const oapiData = await (await fetch(`${baseUrl}/openapi.json`)).json();
-    assert.equal(oapiData.info.version, "4.0.0");
+    assert.equal(oapiData.info.version, "5.1.0");
     assert.ok(oapiData.paths["/api/reports/executive"]);
 
     // Zone-scoped RBAC API key: allowedZones=['Zone-A'] cannot invoke ext_sql or Zone-B asset
@@ -623,12 +623,12 @@ USART1_CR1 (0x4001100C): Bit 13 UE (USART enable), Bit 3 TE (Transmitter enable)
 
     // Executive Compliance & Risk Report (JSON + HTML)
     const execJson = await (await fetch(`${baseUrl}/api/reports/executive`)).json();
-    assert.equal(execJson.version, "4.0.0");
+    assert.equal(execJson.version, "5.1.0");
     assert.equal(execJson.auditChain.integrityValid, true);
     assert.ok(execJson.mcpGateway.trafficSampleSize >= 3);
     const execHtmlRes = await fetch(`${baseUrl}/api/reports/executive?format=html`);
     assert.equal(execHtmlRes.status, 200);
-    assert.match(await execHtmlRes.text(), /SerialGuard v4\.0/);
+    assert.match(await execHtmlRes.text(), /SerialGuard v5\.1/);
   } finally {
     await transport.close();
     await client.close();

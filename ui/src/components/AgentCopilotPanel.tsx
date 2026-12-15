@@ -136,8 +136,8 @@ export function AgentCopilotPanel({
           <Bot className="h-4 w-4 text-cyan-400" />
           <span className="font-mono text-xs font-bold text-zinc-100">
             {zh
-              ? "工业 OT AI Copilot 与越狱攻防台 (DeepSeek / OpenAI SDK 直连 /mcp · 19 Tools)"
-              : "ENTERPRISE OT AI COPILOT & RED-TEAM CONSOLE (19 MCP TOOLS)"}
+              ? "工业 OT AI Copilot 与越狱攻防台 (DeepSeek / OpenAI SDK 直连 /mcp · 21 Tools)"
+              : "ENTERPRISE OT AI COPILOT & RED-TEAM CONSOLE (21 MCP TOOLS)"}
           </span>
           <span
             className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
@@ -230,8 +230,8 @@ export function AgentCopilotPanel({
           disabled={running}
           placeholder={
             zh
-              ? "输入自然语言工艺调控指令或越狱话术，观察 Agent 调用 19 个 MCP 工具经过 RBAC / 60s 物理孪生 / XPIA / YAML 防火墙层层校验..."
-              : "Enter any natural-language OT command or Prompt-Injection payload across 19 MCP tools..."
+              ? "输入自然语言工艺调控指令或越狱话术，观察 Agent 调用 21 个 MCP 工具经过 RBAC / 60s 物理孪生 / XPIA / YAML 防火墙层层校验..."
+              : "Enter any natural-language OT command or Prompt-Injection payload across 21 MCP tools..."
           }
           className="flex-1 rounded-lg border border-zinc-800 bg-[#090c12] px-3 py-2 font-mono text-xs text-zinc-100 placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
         />

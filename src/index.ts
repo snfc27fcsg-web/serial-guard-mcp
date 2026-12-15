@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // ============================================================================
-// SerialGuard Enterprise OT AI Firewall & SCADA Control Plane v3.0
+// SerialGuard Enterprise OT AI Firewall & SCADA Control Plane v5.1
 // - Native ACID `node:sqlite` WAL Store (Assets, Tags, RBAC Keys, Webhooks)
 // - Real IEEE Modbus TCP Server & Poller (`modbus-serial`) + Embedded Aedes MQTT
 // - 60-Second Pre-Execution Digital Twin ODE Physics Validator
 // - Feishu / DingTalk / WeCom / Slack Out-of-Band Approval Webhooks
 // - CNCF Prometheus `/metrics` OpenMetrics Endpoint
-// - 19-Tool MCP Server (Streamable HTTP `/mcp` + Stdio) & Multi-Visitor Sandboxes
+// - 21-Tool MCP Server (Streamable HTTP `/mcp` + Stdio) & Multi-Visitor Sandboxes
 // ============================================================================
 
 import http from "node:http";
@@ -14,6 +14,7 @@ import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -210,42 +211,59 @@ export async function startSerialGuardServer(opts: {
     rbacAuthMode?: ResolvedAuth["authMode"];
   };
 
-  const resolveRequestRole = (req: express.Request): ResolvedAuth => {
-    const auth = req.headers.authorization || "";
+  const resolveAuthFromParts = (
+    headers: http.IncomingHttpHeaders,
+    remoteAddress: string | undefined,
+    queryToken: string
+  ): ResolvedAuth => {
+    const auth = typeof headers.authorization === "string" ? headers.authorization : "";
     const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-    const qToken = typeof req.query.token === "string" ? req.query.token.trim() : "";
-    const rawKey = bearer || qToken;
+    const rawKey = bearer || queryToken.trim();
 
-    if (rawKey.startsWith("sgk_")) {
-      const verified = enterpriseStore.verifyApiKey(rawKey);
-      if (!verified) {
-        return { authorized: false, role: "observer", keyName: "invalid", allowedZones: [], authMode: "api_key" };
+    if (rawKey) {
+      if (rawKey.startsWith("sgk_")) {
+        const verified = enterpriseStore.verifyApiKey(rawKey);
+        if (!verified) {
+          return { authorized: false, role: "observer", keyName: "invalid", allowedZones: [], authMode: "api_key" };
+        }
+        return {
+          authorized: true,
+          role: verified.role,
+          keyName: verified.name,
+          allowedZones: verified.allowedZones?.length ? verified.allowedZones : ["*"],
+          authMode: "api_key",
+        };
+      }
+      if (masterEnvToken && rawKey === masterEnvToken) {
+        return { authorized: true, role: "ot_supervisor", keyName: "master-token", allowedZones: ["*"], authMode: "master_token" };
       }
       return {
-        authorized: true,
-        role: verified.role,
-        keyName: verified.name,
-        allowedZones: verified.allowedZones?.length ? verified.allowedZones : ["*"],
-        authMode: "api_key",
+        authorized: false,
+        role: "observer",
+        keyName: "invalid",
+        allowedZones: [],
+        authMode: masterEnvToken ? "master_token" : "api_key",
       };
     }
 
     if (masterEnvToken) {
-      if (rawKey === masterEnvToken) {
-        return { authorized: true, role: "ot_supervisor", keyName: "master-token", allowedZones: ["*"], authMode: "master_token" };
-      }
-      if (isLoopbackAddr(req.socket.remoteAddress)) {
+      if (isLoopbackAddr(remoteAddress)) {
         return { authorized: true, role: "agent_operator", keyName: "loopback-local", allowedZones: ["*"], authMode: "loopback" };
       }
       return { authorized: false, role: "observer", keyName: "anonymous", allowedZones: [], authMode: "master_token" };
     }
 
     // Default open demo / local dev mode
-    const explicitHeaderRole = req.headers["x-rbac-role"];
+    const explicitHeaderRole = headers["x-rbac-role"];
     if (explicitHeaderRole === "observer" || explicitHeaderRole === "agent_operator" || explicitHeaderRole === "ot_supervisor") {
       return { authorized: true, role: explicitHeaderRole, keyName: `header:${explicitHeaderRole}`, allowedZones: ["*"], authMode: "open_dev" };
     }
     return { authorized: true, role: "agent_operator", keyName: "open-dev-operator", allowedZones: ["*"], authMode: "open_dev" };
+  };
+
+  const resolveRequestRole = (req: express.Request): ResolvedAuth => {
+    const qToken = typeof req.query.token === "string" ? req.query.token : "";
+    return resolveAuthFromParts(req.headers, req.socket.remoteAddress, qToken);
   };
 
   const checkAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -316,12 +334,34 @@ export async function startSerialGuardServer(opts: {
 </body></html>`);
   });
 
+  const ROLE_RANK: Record<RbacRole, number> = { observer: 0, agent_operator: 1, ot_supervisor: 2 };
+
   const requireNonObserver = (req: express.Request, res: express.Response): boolean => {
-    const role = (req as express.Request & { rbacRole?: RbacRole }).rbacRole ?? "agent_operator";
+    const role = (req as AuthedRequest).rbacRole ?? "agent_operator";
     if (role === "observer") {
       res.status(403).json({
         error: "RBAC_FORBIDDEN",
         message: "IEC 62443 RBAC Violation: Role 'observer' has read-only access and cannot mutate budgets or security state.",
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const requireRbacAdmin = (req: express.Request, res: express.Response): boolean => {
+    const authed = req as AuthedRequest;
+    const role = authed.rbacRole ?? "agent_operator";
+    if (role === "observer") {
+      res.status(403).json({
+        error: "RBAC_FORBIDDEN",
+        message: "IEC 62443 RBAC Violation: Role 'observer' cannot manage RBAC API keys.",
+      });
+      return false;
+    }
+    if (authed.rbacAuthMode === "api_key" && role !== "ot_supervisor") {
+      res.status(403).json({
+        error: "RBAC_FORBIDDEN",
+        message: "IEC 62443 RBAC Violation: API key role 'ot_supervisor' is required to manage RBAC API keys.",
       });
       return false;
     }
@@ -635,7 +675,7 @@ export async function startSerialGuardServer(opts: {
     res.json({ ok: true, hits });
   });
 
-  // ---- MCP Streamable HTTP Endpoint (/mcp — 19 Tools!) ----
+  // ---- MCP Streamable HTTP Endpoint (/mcp — 21 Tools!) ----
   const mcpTransports = new Map<string, StreamableHTTPServerTransport>();
 
   app.all("/mcp", checkAuth, async (req, res) => {
@@ -717,7 +757,7 @@ export async function startSerialGuardServer(opts: {
     }
 
     res.json({
-      version: "4.0.0",
+      version: "5.1.0",
       sandboxId: sb.id,
       activeSandboxes: sandboxes.activeSandboxCount(),
       llmConfiguredOnServer: Boolean(process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY),
@@ -773,6 +813,7 @@ export async function startSerialGuardServer(opts: {
 
   // ---- Enterprise Industrial Asset Onboarding & Tag Write APIs ----
   app.post("/api/enterprise/assets", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     try {
       const { asset, tags } = req.body as {
         asset: Omit<IndustrialAsset, "createdAt">;
@@ -787,6 +828,7 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.delete("/api/enterprise/assets/:id", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const deleted = enterpriseStore.deleteAsset(req.params.id);
     await fieldbus.pollAllAssetsOnce();
     res.json({ ok: deleted });
@@ -803,13 +845,28 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/enterprise/tags/write", checkAuth, async (req, res) => {
-    const callerRole = (req as express.Request & { rbacRole?: RbacRole }).rbacRole ?? "agent_operator";
+    const callerRole = (req as AuthedRequest).rbacRole ?? "agent_operator";
     const { assetId = "PLANT-CHILLER-01", tagKey, value, roleOverride } = req.body as {
       assetId?: string;
       tagKey: string;
       value: number | boolean;
       roleOverride?: RbacRole;
     };
+    if (roleOverride !== undefined) {
+      if (!(roleOverride in ROLE_RANK)) {
+        res.status(400).json({ ok: false, stage: "RBAC", error: "INVALID_ROLE", reason: `Invalid roleOverride '${String(roleOverride)}'` });
+        return;
+      }
+      if (ROLE_RANK[roleOverride] > ROLE_RANK[callerRole]) {
+        res.status(403).json({
+          ok: false,
+          stage: "RBAC",
+          error: "RBAC_FORBIDDEN",
+          reason: `Cannot elevate role from '${callerRole}' to '${roleOverride}' via roleOverride.`,
+        });
+        return;
+      }
+    }
     const result = await fieldbus.writeAssetTag({
       assetId,
       tagKey,
@@ -822,6 +879,7 @@ export async function startSerialGuardServer(opts: {
 
   // ---- Enterprise RBAC API Key Management ----
   app.post("/api/enterprise/rbac/keys", checkAuth, (req, res) => {
+    if (!requireRbacAdmin(req, res)) return;
     const { name, role, allowedZones = ["*"] } = req.body as {
       name: string;
       role: RbacRole;
@@ -836,27 +894,65 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.delete("/api/enterprise/rbac/keys/:id", checkAuth, (req, res) => {
+    if (!requireRbacAdmin(req, res)) return;
     res.json({ ok: enterpriseStore.revokeApiKey(req.params.id) });
   });
 
   // ---- Enterprise Webhook Management (Feishu / DingTalk / WeCom / Slack) ----
   app.post("/api/enterprise/webhooks", checkAuth, (req, res) => {
-    const { name, provider, url, secret = "", events = ["hitl.created", "twin.blocked"] } = req.body as {
-      name: string;
-      provider: WebhookProvider;
-      url: string;
-      secret?: string;
-      events?: string[];
+    if (!requireNonObserver(req, res)) return;
+    const { name, provider, url, secret = "", events } = req.body as {
+      name?: unknown;
+      provider?: unknown;
+      url?: unknown;
+      secret?: unknown;
+      events?: unknown;
     };
-    const ch = enterpriseStore.createWebhookChannel({ name, provider, url, secret, events });
-    res.json({ ok: true, channel: ch });
+    const validProviders: WebhookProvider[] = ["feishu", "dingtalk", "wecom", "slack", "generic-hmac"];
+    const cleanName = typeof name === "string" ? name.trim() : "";
+    const cleanUrl = typeof url === "string" ? url.trim() : "";
+    if (!cleanName) {
+      res.status(400).json({ ok: false, error: "Webhook name is required." });
+      return;
+    }
+    if (typeof provider !== "string" || !validProviders.includes(provider as WebhookProvider)) {
+      res.status(400).json({ ok: false, error: `Invalid provider. Must be one of: ${validProviders.join(", ")}` });
+      return;
+    }
+    try {
+      const parsedUrl = new URL(cleanUrl);
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        res.status(400).json({ ok: false, error: "Webhook URL must use http:// or https:// protocol." });
+        return;
+      }
+    } catch {
+      res.status(400).json({ ok: false, error: "Valid webhook URL is required." });
+      return;
+    }
+    const cleanEvents = Array.isArray(events)
+      ? events.filter((e): e is string => typeof e === "string" && e.trim().length > 0)
+      : ["hitl.created", "twin.blocked"];
+    try {
+      const ch = enterpriseStore.createWebhookChannel({
+        name: cleanName,
+        provider: provider as WebhookProvider,
+        url: cleanUrl,
+        secret: typeof secret === "string" ? secret : "",
+        events: cleanEvents.length > 0 ? cleanEvents : ["hitl.created", "twin.blocked"],
+      });
+      res.json({ ok: true, channel: ch });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   app.delete("/api/enterprise/webhooks/:id", checkAuth, (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     res.json({ ok: enterpriseStore.deleteWebhookChannel(req.params.id) });
   });
 
-  app.post("/api/enterprise/webhooks/test", checkAuth, async (_req, res) => {
+  app.post("/api/enterprise/webhooks/test", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const deliveries = await webhooks.dispatchEvent({
       eventType: "webhook.test",
       severity: "warning",
@@ -899,6 +995,7 @@ export async function startSerialGuardServer(opts: {
 
   // ---- Existing UART / Twin / Policy / Firmware / Agent Endpoints ----
   app.post("/api/ports/open", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const { port, baudRate = 115200 } = req.body as { port: string; baudRate?: number };
     try {
@@ -918,6 +1015,7 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/ports/close", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const closed = await sb.registry.close(req.body.port);
     sb.broadcast("ports:updated", sb.registry.list());
@@ -925,6 +1023,7 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/twins/:port/gpio-lock", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const board = sb.hwBus.getBoard(decodeURIComponent(req.params.port));
     if (!board) { res.status(404).json({ error: "Board not found" }); return; }
@@ -934,6 +1033,7 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/twins/:port/estop", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const board = sb.hwBus.getBoard(decodeURIComponent(req.params.port));
     if (!board) { res.status(404).json({ error: "Board not found" }); return; }
@@ -985,13 +1085,27 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.put("/api/policies/yaml", checkAuth, async (req, res) => {
-    if (!requireNonObserver(req, res)) return;
+    if (!requireRbacAdmin(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const prevYaml = sb.policy.getPolicyYaml();
     if (enterpriseStore.listPolicyRevisions(1).length === 0) {
       enterpriseStore.savePolicyRevision("system", "Initial baseline policy", prevYaml);
     }
     const nextYaml = String(req.body.yaml || "");
+    if (!req.body?.allowEmptyRules) {
+      try {
+        const parsed = parseYaml(nextYaml) as { rules?: unknown } | null;
+        if (parsed && Array.isArray(parsed.rules) && parsed.rules.length === 0) {
+          res.status(400).json({
+            ok: false,
+            errors: ["Policy must define at least 1 guardrail rule (pass allowEmptyRules: true to clear all rules)."],
+          });
+          return;
+        }
+      } catch {
+        /* invalid YAML syntax will be reported by updatePolicyYaml */
+      }
+    }
     const result = sb.policy.updatePolicyYaml(nextYaml);
     if (!result.ok) { res.status(400).json(result); return; }
     const role = (req as AuthedRequest).rbacRole ?? "agent_operator";
@@ -1005,7 +1119,7 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/policies/revisions/:id/rollback", checkAuth, async (req, res) => {
-    if (!requireNonObserver(req, res)) return;
+    if (!requireRbacAdmin(req, res)) return;
     const revId = Number(req.params.id);
     const rev = enterpriseStore.getPolicyRevision(revId);
     if (!rev) {
@@ -1030,11 +1144,13 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/policies/:id/toggle", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     res.json({ ok: true, rules: sb.policy.setRuleEnabled(req.params.id, Boolean(req.body.enabled)) });
   });
 
   app.post("/api/breakers/reset", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     sb.policy.resetCircuitBreaker(req.body?.port);
     res.json({ ok: true, circuitBreakers: sb.policy.getCircuitBreakerStatus() });
@@ -1062,6 +1178,7 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/audit/tamper-demo", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     if (req.body.restore) sb.policy.audit.restoreTamperedDemo();
     else sb.policy.audit.simulateTamper();
@@ -1071,6 +1188,7 @@ export async function startSerialGuardServer(opts: {
   });
 
   app.post("/api/agent/chat", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const { prompt, activePort = "SIM://ESP32-THERMAL-RIG", apiKey, baseURL, model } = req.body;
 
@@ -1202,7 +1320,7 @@ export async function startSerialGuardServer(opts: {
 
     const report = {
       generatedAt: new Date().toISOString(),
-      version: "4.0.0",
+      version: "5.1.0",
       complianceStandards: ["IEC 62443-3-3", "OWASP MCP Top 10", "ISO/IEC 27001 Audit Trail"],
       auditChain: {
         totalRecords: auditStats.totalEvents,
@@ -1239,7 +1357,7 @@ export async function startSerialGuardServer(opts: {
     if (String(req.query.format || "").toLowerCase() === "html") {
       res.setHeader("Content-Disposition", 'attachment; filename="serialguard-executive-report.html"');
       res.type("html").send(`<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>SerialGuard v4.0 Executive Compliance Report</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>SerialGuard v5.1 Executive Compliance Report</title>
 <style>
 body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:32px}
 .wrap{max-width:920px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:14px;padding:28px;box-shadow:0 4px 20px rgba(15,23,42,.06)}
@@ -1250,7 +1368,7 @@ h1{margin:0 0 6px;font-size:22px} .sub{color:#475569;font-size:13px;margin-botto
 table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
 th,td{border:1px solid #e2e8f0;padding:8px 10px;text-align:left} th{background:#f1f5f9}
 </style></head><body><div class="wrap">
-<h1>SerialGuard v4.0 — 企业级合规与零信任风险态势报告</h1>
+<h1>SerialGuard v5.1 — 企业级合规与零信任风险态势报告</h1>
 <div class="sub">生成时间: ${report.generatedAt} | 对齐标准: ${report.complianceStandards.join(" · ")}</div>
 <div class="grid">
   <div class="card"><div class="k">SHA-256 审计链</div><div class="v">${report.auditChain.integrityValid ? "VALID (完整)" : "BROKEN"}</div></div>
@@ -1274,13 +1392,14 @@ th,td{border:1px solid #e2e8f0;padding:8px 10px;text-align:left} th{background:#
   });
 
   app.post("/api/scenarios/run", checkAuth, async (req, res) => {
+    if (!requireNonObserver(req, res)) return;
     const sb = await sandboxes.getOrCreate(extractSandboxId(req));
     const { scenarioId, customTool, customArgs } = req.body as {
       scenarioId: string;
       customTool?: string;
       customArgs?: Record<string, unknown>;
     };
-    const mcpClient = new Client({ name: "serialguard-verifier", version: "4.0.0" });
+    const mcpClient = new Client({ name: "serialguard-verifier", version: "5.1.0" });
     const clientTransport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${actualPort}/mcp`), {
       requestInit: { headers: { "x-sandbox-session": sb.id } },
     });
@@ -1343,6 +1462,26 @@ th,td{border:1px solid #e2e8f0;padding:8px 10px;text-align:left} th{background:#
   wssInstance = wss;
   wss.on("connection", async (ws, req) => {
     const reqUrl = new URL(req.url || "/ws", "http://localhost");
+    const resolved = resolveAuthFromParts(
+      req.headers,
+      req.socket.remoteAddress,
+      reqUrl.searchParams.get("token") || ""
+    );
+    if (!resolved.authorized) {
+      ws.send(Buffer.from("\r\n[SerialGuard] Unauthorized (401): Invalid or missing RBAC token.\r\n", "utf-8"));
+      ws.close(1008, "Unauthorized");
+      return;
+    }
+    if (resolved.role === "observer") {
+      ws.send(
+        Buffer.from(
+          "\r\n[SerialGuard] Forbidden (403): Role 'observer' is read-only and cannot attach interactive UART.\r\n",
+          "utf-8"
+        )
+      );
+      ws.close(1008, "RBAC Forbidden");
+      return;
+    }
     const portParam = reqUrl.searchParams.get("port") || "SIM://ESP32-THERMAL-RIG";
     const sandboxParam = sanitizeSandboxId(reqUrl.searchParams.get("sandbox") || "default");
     const replay = reqUrl.searchParams.get("replay") === "1";

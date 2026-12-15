@@ -115,7 +115,7 @@ export const config: AppConfig = {
   },
   sentry: {
     dsn: str("SENTRY_DSN", ""),
-    release: str("APP_RELEASE", "serial-guard-mcp@4.0.0"),
+    release: str("APP_RELEASE", "serial-guard-mcp@5.1.0"),
     environment: str("SENTRY_ENVIRONMENT", str("NODE_ENV", "production")),
   },
   llm: {

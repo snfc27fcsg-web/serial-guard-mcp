@@ -156,7 +156,7 @@ export class UpstreamMcpProxyManager {
     await this.disconnectUpstream(id);
 
     const t0 = performance.now();
-    const client = new Client({ name: "serialguard-mcp-proxy", version: "4.0.0" });
+    const client = new Client({ name: "serialguard-mcp-proxy", version: "5.1.0" });
     let transport: StdioClientTransport | StreamableHTTPClientTransport;
 
     try {

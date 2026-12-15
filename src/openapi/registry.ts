@@ -113,7 +113,7 @@ registry.registerPath({
   method: "post",
   path: "/mcp",
   tags: ["MCP"],
-  summary: "Model Context Protocol Streamable HTTP endpoint (19 tools)",
+  summary: "Model Context Protocol Streamable HTTP endpoint (21 tools)",
   responses: { 200: { description: "MCP session stream" }, 401: { description: "unauthorized", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } } },
 });
 
@@ -339,7 +339,7 @@ export function buildOpenApiDocument(baseUrl: string): ReturnType<OpenApiGenerat
     openapi: "3.1.0",
     info: {
       title: "SerialGuard MCP — Enterprise OT Firewall API",
-      version: "4.0.0",
+      version: "5.1.0",
       description: "Hardware-semantic AI Agent firewall & SCADA control plane. Bearer token = scoped RBAC key (sgk_*) or master SERIAL_GUARD_TOKEN.",
     },
     servers: [{ url: baseUrl }],

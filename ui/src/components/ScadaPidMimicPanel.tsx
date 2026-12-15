@@ -667,15 +667,15 @@ export function ScadaPidMimicPanel({ enterprise, zh, apiFetch, onRefresh }: Prop
           </div>
 
           <div className="overflow-x-auto rounded-lg border border-slate-800/90 bg-[#080c14]">
-            <table className="w-full text-left font-mono text-xs">
+            <table className="w-full text-left font-mono text-[11px]">
               <thead className="bg-slate-900/90 text-[10px] uppercase text-slate-400">
                 <tr>
-                  <th className="px-2.5 py-2">Reg</th>
-                  <th className="px-2.5 py-2">{zh ? "测点 / 仪表标识" : "Tag / Instrument"}</th>
-                  <th className="px-2.5 py-2">Raw HEX</th>
-                  <th className="px-2.5 py-2">{zh ? "工程值" : "Value"}</th>
-                  <th className="px-2.5 py-2">{zh ? "安全包络 / 斜率限制" : "Bounds / Slew"}</th>
-                  <th className="px-2.5 py-2">{zh ? "孪生预演 / PLC 下发" : "Simulate / Write"}</th>
+                  <th className="px-1.5 py-1.5">Reg</th>
+                  <th className="px-1.5 py-1.5">{zh ? "测点 / 仪表标识" : "Tag / Instrument"}</th>
+                  <th className="hidden px-1.5 py-1.5 2xl:table-cell">Raw HEX</th>
+                  <th className="px-1.5 py-1.5">{zh ? "工程值" : "Value"}</th>
+                  <th className="px-1.5 py-1.5">{zh ? "安全包络 / 斜率限制" : "Bounds / Slew"}</th>
+                  <th className="px-1.5 py-1.5">{zh ? "孪生预演 / PLC 下发" : "Simulate / Write"}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -684,22 +684,22 @@ export function ScadaPidMimicPanel({ enterprise, zh, apiFetch, onRefresh }: Prop
                   const draft = draftValues[t.tagKey] ?? String(t.value);
                   return (
                     <tr key={t.tagKey} className="hover:bg-slate-900/40">
-                      <td className="px-2.5 py-2 whitespace-nowrap">
+                      <td className="px-1.5 py-1.5 whitespace-nowrap">
                         <span className="font-bold text-cyan-300">{t.registerLabel}</span>
                         <span
-                          className={`ml-1.5 rounded px-1 py-0.5 text-[9px] font-bold ${
+                          className={`ml-1 rounded px-1 py-0.5 text-[9px] font-bold ${
                             isRw ? "bg-amber-500/20 text-amber-300" : "bg-slate-800 text-slate-400"
                           }`}
                         >
                           {t.access}
                         </span>
                       </td>
-                      <td className="px-2.5 py-2">
+                      <td className="px-1.5 py-1.5">
                         <div className="font-semibold text-slate-200">{t.displayName}</div>
                         <div className="text-[10px] text-slate-500">{t.tagKey}</div>
                       </td>
-                      <td className="px-2.5 py-2 text-slate-400">{t.rawHex}</td>
-                      <td className="px-2.5 py-2 whitespace-nowrap">
+                      <td className="hidden px-1.5 py-1.5 text-slate-400 2xl:table-cell">{t.rawHex}</td>
+                      <td className="px-1.5 py-1.5 whitespace-nowrap">
                         <span
                           className={`font-bold ${
                             t.quality !== "GOOD"
@@ -714,7 +714,7 @@ export function ScadaPidMimicPanel({ enterprise, zh, apiFetch, onRefresh }: Prop
                           {typeof t.value === "boolean" ? (t.value ? "TRUE (RUN)" : "FALSE (STOP)") : `${t.value} ${t.unit}`}
                         </span>
                       </td>
-                      <td className="px-2.5 py-2 text-[10px] text-slate-400 whitespace-nowrap">
+                      <td className="px-1.5 py-1.5 text-[10px] text-slate-400 whitespace-nowrap">
                         {t.minVal !== null || t.maxVal !== null ? (
                           <span>
                             [{t.minVal ?? "-"}..{t.maxVal ?? "-"} {t.unit}]
@@ -734,7 +734,7 @@ export function ScadaPidMimicPanel({ enterprise, zh, apiFetch, onRefresh }: Prop
                           </span>
                         )}
                       </td>
-                      <td className="px-2.5 py-2 whitespace-nowrap">
+                      <td className="px-1.5 py-1.5 whitespace-nowrap">
                         {!isRw ? (
                           <span className="text-[10px] text-slate-600">—</span>
                         ) : typeof t.value === "boolean" ? (
@@ -765,7 +765,7 @@ export function ScadaPidMimicPanel({ enterprise, zh, apiFetch, onRefresh }: Prop
                               step="0.5"
                               value={draft}
                               onChange={(e) => setDraftValues((p) => ({ ...p, [t.tagKey]: e.target.value }))}
-                              className="w-16 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
+                              className="w-14 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                             />
                             <button
                               type="button"

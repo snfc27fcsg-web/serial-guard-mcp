@@ -299,7 +299,7 @@ export function ExecutiveOverviewPanel({
               className="flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/20 px-3.5 py-2 text-xs font-bold text-cyan-200 shadow-lg shadow-cyan-950/40 hover:bg-cyan-500/35"
             >
               <Zap className="h-3.5 w-3.5 text-cyan-300" />
-              {zh ? "⚡ 3 步接入向导" : "⚡ 3-Step Quick Connect"}
+              {zh ? "3 步接入向导" : "3-Step Quick Connect"}
             </button>
             <button
               type="button"

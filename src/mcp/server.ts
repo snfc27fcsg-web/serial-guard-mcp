@@ -76,7 +76,7 @@ export function createSerialGuardMcpServer(
 
   const server = new McpServer({
     name: "serial-guard-mcp",
-    version: "4.0.0",
+    version: "5.1.0",
   });
 
   // 1. list_ports (Physical OS SerialPorts + Built-in Virtual Hardware Twins)

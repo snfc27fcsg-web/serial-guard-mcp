@@ -307,7 +307,7 @@ export function PolicyYamlStudioPanel({ activePort, sandboxId, rules, zh, apiFet
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      setSaveError(data.errors || ["Invalid YAML"]);
+      setSaveError(data.errors || [data.message || data.error || "Invalid YAML"]);
       return;
     }
     setSavedOk(true);
@@ -321,6 +321,9 @@ export function PolicyYamlStudioPanel({ activePort, sandboxId, rules, zh, apiFet
       setSavedOk(true);
       await loadYamlAndRevisions();
       await onPoliciesSaved();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setSaveError(data.errors || [data.message || data.error || "Rollback failed"]);
     }
   };
 
@@ -356,8 +359,10 @@ export function PolicyYamlStudioPanel({ activePort, sandboxId, rules, zh, apiFet
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        setSaveError(data.errors || ["Failed to apply template"]);
-        toast.error(zh ? "模板校验失败" : "Template validation failed");
+        setSaveError(data.errors || [data.message || data.error || "Failed to apply template"]);
+        if (res.status !== 403) {
+          toast.error(zh ? "模板校验失败" : "Template validation failed");
+        }
         return;
       }
       setYamlText(tpl.yaml);

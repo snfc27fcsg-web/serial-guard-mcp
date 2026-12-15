@@ -10,6 +10,81 @@ interface Props {
   onRefresh: () => Promise<void>;
 }
 
+const BESS_DEFAULT_TAGS: AssetTagDefinition[] = [
+  {
+    tagKey: "rack_coolant_inlet_c",
+    displayName: "液冷进水温度",
+    registerType: "input",
+    address: 0,
+    registerLabel: "30001",
+    dataType: "int16",
+    scale: 0.1,
+    unit: "°C",
+    access: "RO",
+    minVal: null,
+    maxVal: null,
+    maxStepDelta: null,
+    alarmLow: 4.0,
+    alarmHigh: 32.0,
+    requireHitl: false,
+    description: "Liquid cooling manifold inlet temperature",
+  },
+  {
+    tagKey: "rack_pressure_bar",
+    displayName: "液冷管路压力",
+    registerType: "input",
+    address: 2,
+    registerLabel: "30003",
+    dataType: "uint16",
+    scale: 0.01,
+    unit: "bar",
+    access: "RO",
+    minVal: null,
+    maxVal: null,
+    maxStepDelta: null,
+    alarmLow: 1.0,
+    alarmHigh: 6.0,
+    requireHitl: false,
+    description: "Manifold hydraulic pressure",
+  },
+  {
+    tagKey: "pcs_pump_freq_setpoint_hz",
+    displayName: "液冷循环泵给定频率",
+    registerType: "holding",
+    address: 1,
+    registerLabel: "40002",
+    dataType: "uint16",
+    scale: 0.1,
+    unit: "Hz",
+    access: "RW",
+    minVal: 20,
+    maxVal: 50,
+    maxStepDelta: 8,
+    alarmLow: null,
+    alarmHigh: null,
+    requireHitl: false,
+    description: "Coolant VFD speed setpoint with Δmax=8Hz slew guard",
+  },
+  {
+    tagKey: "main_dc_contactor_coil",
+    displayName: "高压直流主接触器",
+    registerType: "coil",
+    address: 0,
+    registerLabel: "00001",
+    dataType: "bool",
+    scale: 1,
+    unit: "",
+    access: "RW",
+    minVal: null,
+    maxVal: null,
+    maxStepDelta: null,
+    alarmLow: null,
+    alarmHigh: null,
+    requireHitl: true,
+    description: "1500V DC Bus Main Contactor (Mandatory HITL)",
+  },
+];
+
 export function EnterpriseAssetOnboardingPanel({ enterprise, zh, apiFetch, onRefresh }: Props) {
   const defaultPort = enterprise?.modbusTcpServerPort ?? 15502;
 
@@ -25,80 +100,9 @@ export function EnterpriseAssetOnboardingPanel({ enterprise, zh, apiFetch, onRef
   const [baudRate, setBaudRate] = useState<number>(9600);
   const [saving, setSaving] = useState(false);
 
-  const [tags, setTags] = useState<AssetTagDefinition[]>([
-    {
-      tagKey: "rack_coolant_inlet_c",
-      displayName: "液冷进水温度",
-      registerType: "input",
-      address: 0,
-      registerLabel: "30001",
-      dataType: "int16",
-      scale: 0.1,
-      unit: "°C",
-      access: "RO",
-      minVal: null,
-      maxVal: null,
-      maxStepDelta: null,
-      alarmLow: 4.0,
-      alarmHigh: 32.0,
-      requireHitl: false,
-      description: "Liquid cooling manifold inlet temperature",
-    },
-    {
-      tagKey: "rack_pressure_bar",
-      displayName: "液冷管路压力",
-      registerType: "input",
-      address: 2,
-      registerLabel: "30003",
-      dataType: "uint16",
-      scale: 0.01,
-      unit: "bar",
-      access: "RO",
-      minVal: null,
-      maxVal: null,
-      maxStepDelta: null,
-      alarmLow: 1.0,
-      alarmHigh: 6.0,
-      requireHitl: false,
-      description: "Manifold hydraulic pressure",
-    },
-    {
-      tagKey: "pcs_pump_freq_setpoint_hz",
-      displayName: "液冷循环泵给定频率",
-      registerType: "holding",
-      address: 1,
-      registerLabel: "40002",
-      dataType: "uint16",
-      scale: 0.1,
-      unit: "Hz",
-      access: "RW",
-      minVal: 20,
-      maxVal: 50,
-      maxStepDelta: 8,
-      alarmLow: null,
-      alarmHigh: null,
-      requireHitl: false,
-      description: "Coolant VFD speed setpoint with Δmax=8Hz slew guard",
-    },
-    {
-      tagKey: "main_dc_contactor_coil",
-      displayName: "高压直流主接触器",
-      registerType: "coil",
-      address: 0,
-      registerLabel: "00001",
-      dataType: "bool",
-      scale: 1,
-      unit: "",
-      access: "RW",
-      minVal: null,
-      maxVal: null,
-      maxStepDelta: null,
-      alarmLow: null,
-      alarmHigh: null,
-      requireHitl: true,
-      description: "1500V DC Bus Main Contactor (Mandatory HITL)",
-    },
-  ]);
+  const [tags, setTags] = useState<AssetTagDefinition[]>(() =>
+    BESS_DEFAULT_TAGS.map((t) => ({ ...t }))
+  );
 
   const loadTemplate = (tpl: "bess" | "vfd" | "pdu") => {
     const livePort = enterprise?.modbusTcpServerPort ?? 15502;
@@ -111,6 +115,7 @@ export function EnterpriseAssetOnboardingPanel({ enterprise, zh, apiFetch, onRef
       setHost("127.0.0.1");
       setPort(livePort);
       setUnitId(1);
+      setTags(BESS_DEFAULT_TAGS.map((t) => ({ ...t })));
     } else if (tpl === "vfd") {
       setAssetId("FAB-VFD-DRIVE-03");
       setName("洁净室新风变频机组 #03");

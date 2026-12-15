@@ -6,10 +6,11 @@ import { TerminalSquare, Trash2, Send } from "lucide-react";
 interface Props {
   port: string;
   sandboxId?: string;
+  authToken?: string;
   zh: boolean;
 }
 
-export function UartTerminalPanel({ port, sandboxId = "default", zh }: Props) {
+export function UartTerminalPanel({ port, sandboxId = "default", authToken = "", zh }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -42,7 +43,8 @@ export function UartTerminalPanel({ port, sandboxId = "default", zh }: Props) {
     termRef.current = term;
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${proto}//${window.location.host}/ws?port=${encodeURIComponent(port)}&sandbox=${encodeURIComponent(sandboxId)}&replay=1`;
+    const tokenQs = authToken.trim() ? `&token=${encodeURIComponent(authToken.trim())}` : "";
+    const wsUrl = `${proto}//${window.location.host}/ws?port=${encodeURIComponent(port)}&sandbox=${encodeURIComponent(sandboxId)}&replay=1${tokenQs}`;
     const ws = new WebSocket(wsUrl);
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
@@ -82,7 +84,7 @@ export function UartTerminalPanel({ port, sandboxId = "default", zh }: Props) {
       termRef.current = null;
       wsRef.current = null;
     };
-  }, [port, sandboxId]);
+  }, [port, sandboxId, authToken]);
 
   const sendLine = (line: string) => {
     if (!line.trim()) return;
