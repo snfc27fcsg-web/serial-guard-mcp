@@ -16,9 +16,15 @@ import {
   BookOpen,
   ExternalLink,
   KeyRound,
-  FileText,
   Plug,
   Unplug,
+  LayoutDashboard,
+  FlaskConical,
+  Zap,
+  ChevronDown,
+  Wrench,
+  CheckCircle2,
+  AlertTriangle,
 } from "lucide-react";
 import type {
   LiveAssetRuntimeSnapshot,
@@ -28,6 +34,8 @@ import type {
   TwinPredictionReport,
   WhoAmIResponse,
 } from "./types";
+import { ExecutiveOverviewPanel } from "./components/ExecutiveOverviewPanel";
+import { QuickConnectWizardModal } from "./components/QuickConnectWizardModal";
 import { McpProxyGatewayPanel } from "./components/McpProxyGatewayPanel";
 import { ManualRagPanel } from "./components/ManualRagPanel";
 import { EnterpriseAssetOnboardingPanel } from "./components/EnterpriseAssetOnboardingPanel";
@@ -43,7 +51,7 @@ import { AuditChainPanel } from "./components/AuditChainPanel";
 import { AgentCopilotPanel } from "./components/AgentCopilotPanel";
 import { PolicyYamlStudioPanel } from "./components/PolicyYamlStudioPanel";
 
-type TabId = "gateway" | "hardware" | "policies" | "scada_audit";
+type TabId = "overview" | "gateway_ops" | "workbench" | "lab";
 
 function getInitialSandboxId(): string {
   const existing = sessionStorage.getItem("sg_sandbox_id");
@@ -56,12 +64,14 @@ function getInitialSandboxId(): string {
 
 export function App() {
   const [zh, setZh] = useState(true);
-  const [tab, setTab] = useState<TabId>("gateway");
+  const [tab, setTab] = useState<TabId>("overview");
   const [sandboxId, setSandboxId] = useState<string>(getInitialSandboxId);
   const [activePort, setActivePort] = useState("SIM://ESP32-THERMAL-RIG");
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [replayFocusTraceId, setReplayFocusTraceId] = useState<string | null>(null);
   const [showBuiltinTwin, setShowBuiltinTwin] = useState(false);
+  const [quickConnectOpen, setQuickConnectOpen] = useState(false);
+  const [devToolsOpen, setDevToolsOpen] = useState(false);
   const [authToken, setAuthToken] = useState<string>(() => sessionStorage.getItem("sg_auth_token") || "");
   const [authInput, setAuthInput] = useState<string>(() => sessionStorage.getItem("sg_auth_token") || "");
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -298,6 +308,9 @@ export function App() {
   const activeSamples = overview?.histories[activePort] ?? [];
   const activeBreaker = overview?.circuitBreakers[activePort];
   const integrityValid = overview?.audit.integrity.valid ?? true;
+  const anyBreakerTripped = Object.values(overview?.circuitBreakers ?? {}).some((b) => b.tripped);
+  const upstreamsList = overview?.enterprise?.proxy?.upstreams ?? [];
+  const connectedUpstreamsCount = upstreamsList.filter((u) => u.connected).length;
 
   return (
     <div className="min-h-screen bg-[#070a10] text-slate-100">
@@ -315,62 +328,26 @@ export function App() {
                 <h1 className="font-mono text-sm font-bold tracking-tight text-white">
                   SerialGuard Gateway
                 </h1>
-                <span className="rounded border border-emerald-500/40 bg-emerald-950/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-                  v4.0 · MCP Proxy + Hardware RAG + FUXA SCADA
+                <span className="rounded border border-cyan-500/40 bg-cyan-950/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-300">
+                  v5.0 · Zero-Trust OT/MCP
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
                 {zh
-                  ? "通用 MCP 安全反向代理网关 · 真机串口/Modbus 调试与手册 RAG · 开源 FUXA 工业底座"
-                  : "Universal MCP Security Reverse Proxy · Real Hardware & Datasheet RAG · Open-Source FUXA SCADA"}
+                  ? "AI 控制工业 / 硬件设备的零信任安全网关"
+                  : "Zero-Trust Security Gateway for AI-Driven Hardware & Industrial Devices"}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href="/docs"
-              target="_blank"
-              rel="noreferrer"
-              className="hidden items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-xs text-cyan-300 hover:border-cyan-500/50 md:flex"
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              <span>/docs</span>
-            </a>
-
-            <a
-              href="/metrics"
-              target="_blank"
-              rel="noreferrer"
-              className="hidden items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-xs text-violet-300 hover:border-violet-500/50 md:flex"
-            >
-              <Activity className="h-3.5 w-3.5" />
-              <span>/metrics</span>
-            </a>
-
+          <div className="relative flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={async () => {
-                const res = await apiFetch("/api/reports/executive?format=html");
-                if (!res.ok) {
-                  toast.error(zh ? "生成高管合规报告失败" : "Failed to generate report");
-                  return;
-                }
-                const html = await res.text();
-                const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-                const dlUrl = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = dlUrl;
-                a.download = `serialguard-executive-report-${new Date().toISOString().slice(0, 10)}.html`;
-                a.click();
-                URL.revokeObjectURL(dlUrl);
-                toast.success(zh ? "已下载高管合规与风险态势报告" : "Downloaded Executive Compliance Report");
-              }}
-              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1.5 font-mono text-xs text-emerald-300 hover:bg-emerald-900/40"
-              title={zh ? "导出高管合规与零信任审计报告 (HTML)" : "Export Executive Compliance Report (HTML)"}
+              onClick={() => setQuickConnectOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/20 px-3 py-1.5 font-mono text-xs font-bold text-cyan-200 hover:bg-cyan-500/35"
             >
-              <FileText className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{zh ? "合规报告" : "Exec Report"}</span>
+              <Zap className="h-3.5 w-3.5 text-cyan-300" />
+              <span>{zh ? "3 步接入向导" : "Quick Connect"}</span>
             </button>
 
             <button
@@ -387,23 +364,64 @@ export function App() {
               <span>{whoami ? whoami.role : "401 Auth"}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={forkIsolatedSandbox}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 font-mono text-xs text-slate-300 hover:border-violet-500/50"
-            >
-              <Boxes className="h-3.5 w-3.5 text-violet-400" />
-              <span>{sandboxId}</span>
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setDevToolsOpen((v) => !v)}
+                className="flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-300 hover:border-cyan-500/50"
+              >
+                <Wrench className="h-3.5 w-3.5 text-slate-400" />
+                <span className="hidden sm:inline">{zh ? "开发者工具" : "Dev Tools"}</span>
+                <ChevronDown className="h-3 w-3" />
+              </button>
 
-            <button
-              type="button"
-              onClick={copyMcpConfig}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-200 hover:border-cyan-500/50"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              <span>/mcp JSON</span>
-            </button>
+              {devToolsOpen && (
+                <div className="absolute right-0 mt-1.5 w-56 rounded-xl border border-slate-700 bg-[#0d131f] p-1.5 font-mono text-xs shadow-2xl z-40">
+                  <a
+                    href="/docs"
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => setDevToolsOpen(false)}
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-cyan-300 hover:bg-slate-800"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    <span>OpenAPI /docs</span>
+                  </a>
+                  <a
+                    href="/metrics"
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => setDevToolsOpen(false)}
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-violet-300 hover:bg-slate-800"
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                    <span>Prometheus /metrics</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      forkIsolatedSandbox();
+                      setDevToolsOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-slate-800"
+                  >
+                    <Boxes className="h-3.5 w-3.5 text-violet-400" />
+                    <span className="truncate">{zh ? `切换沙箱 (${sandboxId})` : `Fork Sandbox (${sandboxId})`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      copyMcpConfig();
+                      setDevToolsOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-slate-800"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-cyan-400" />
+                    <span>{zh ? "复制 /mcp JSON 配置" : "Copy /mcp JSON"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -416,17 +434,30 @@ export function App() {
           </div>
         </div>
 
-        {/* Focused 4-Tab Navigation */}
+        {/* Persona-Driven 4-Workspace Navigation */}
         <div className="mx-auto flex max-w-[1440px] items-center gap-1 overflow-x-auto px-4">
           <button
             type="button"
-            onClick={() => setTab("gateway")}
+            onClick={() => setTab("overview")}
             className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
-              tab === "gateway" ? "border-cyan-400 text-cyan-300" : "border-transparent text-slate-400 hover:text-slate-200"
+              tab === "overview" ? "border-cyan-400 text-cyan-300" : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <LayoutDashboard className="h-3.5 w-3.5" />
+            <span>{zh ? "态势总览" : "Executive Overview"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab("gateway_ops")}
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
+              tab === "gateway_ops"
+                ? "border-amber-400 text-amber-300"
+                : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <Network className="h-3.5 w-3.5" />
-            <span>{zh ? "MCP 安全代理与实时流量" : "MCP Proxy & Traffic"}</span>
+            <span>{zh ? "安全网关与运维" : "Gateway & Ops"}</span>
             {pendingList.length > 0 && (
               <span className="ml-1 rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-black">
                 {pendingList.length}
@@ -436,41 +467,28 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setTab("hardware")}
+            onClick={() => setTab("workbench")}
             className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
-              tab === "hardware"
+              tab === "workbench"
                 ? "border-emerald-400 text-emerald-300"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <Cpu className="h-3.5 w-3.5" />
-            <span>{zh ? "真机串口 / Modbus 与手册 RAG" : "Hardware & Manual RAG"}</span>
+            <span>{zh ? "硬件协同工作台" : "Hardware Workbench"}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setTab("policies")}
+            onClick={() => setTab("lab")}
             className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
-              tab === "policies"
-                ? "border-amber-400 text-amber-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Sliders className="h-3.5 w-3.5" />
-            <span>{zh ? "策略引擎、RBAC 与告警通知" : "Policies, RBAC & Webhooks"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("scada_audit")}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-4 py-2 font-mono text-xs font-semibold transition ${
-              tab === "scada_audit"
+              tab === "lab"
                 ? "border-violet-400 text-violet-300"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Factory className="h-3.5 w-3.5" />
-            <span>{zh ? "FUXA 组态、创新防护与审计链" : "FUXA SCADA, Safety Lab & Audit"}</span>
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>{zh ? "进阶与组态实验室" : "SCADA & Safety Lab"}</span>
             {!integrityValid && (
               <span className="ml-1 rounded bg-red-600 px-1.5 text-[10px] font-bold text-white">TAMPER!</span>
             )}
@@ -565,51 +583,115 @@ export function App() {
           />
         )}
 
-        {/* TAB 1: Universal MCP Security Proxy + Live Traffic Inspector + AI Copilot */}
-        {tab === "gateway" && (
+        {/* TAB 1: Executive Posture & 30s Scenario Theater */}
+        {tab === "overview" && (
+          overview ? (
+            <ExecutiveOverviewPanel
+              overview={overview}
+              zh={zh}
+              apiFetch={apiFetch}
+              onRefresh={fetchOverview}
+              onNavigate={setTab}
+              onOpenQuickConnect={() => setQuickConnectOpen(true)}
+            />
+          ) : (
+            <div className="rounded-xl border border-slate-800 bg-[#0b1018] p-8 text-center font-mono text-xs text-slate-400">
+              {zh ? "正在连接 SerialGuard 网关并加载态势数据..." : "Loading SerialGuard Gateway posture..."}
+            </div>
+          )
+        )}
+
+        {/* TAB 2: Gateway & Ops (Health Diagnostics + MCP Proxy + Policy Templates + RBAC/Webhooks) */}
+        {tab === "gateway_ops" && (
           <div className="space-y-4">
+            {/* System Health Diagnostics Strip */}
+            <div className="grid grid-cols-2 gap-2.5 font-mono text-xs md:grid-cols-5">
+              <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0b1018] px-3 py-2">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400">SQLite Store</div>
+                  <div className="truncate font-bold text-slate-200">{overview?.enterprise ? "CONNECTED" : "INIT"}</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0b1018] px-3 py-2">
+                {integrityValid ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400">Audit Chain</div>
+                  <div className={`font-bold ${integrityValid ? "text-emerald-300" : "text-red-400"}`}>
+                    {integrityValid ? "VALID" : "TAMPER!"}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0b1018] px-3 py-2">
+                {anyBreakerTripped ? (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-fuchsia-400" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400">Breakers</div>
+                  <div className={`font-bold ${anyBreakerTripped ? "text-fuchsia-300" : "text-emerald-300"}`}>
+                    {anyBreakerTripped ? "TRIPPED" : "ARMED"}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0b1018] px-3 py-2">
+                <Network className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400">Upstreams</div>
+                  <div className="font-bold text-cyan-300">
+                    {connectedUpstreamsCount}/{upstreamsList.length} ONLINE
+                  </div>
+                </div>
+              </div>
+              <div className="col-span-2 flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0b1018] px-3 py-2 md:col-span-1">
+                <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400">RBAC / Webhooks</div>
+                  <div className="font-bold text-slate-200">
+                    {overview?.enterprise?.apiKeys.filter((k) => !k.revoked).length ?? 0} Keys ·{" "}
+                    {overview?.enterprise?.webhooks.channels.length ?? 0} Hooks
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <McpProxyGatewayPanel
-              upstreams={overview?.enterprise?.proxy?.upstreams ?? []}
+              upstreams={upstreamsList}
               traffic={overview?.enterprise?.proxy?.recentTraffic ?? []}
               sandboxId={sandboxId}
               zh={zh}
               apiFetch={apiFetch}
               onRefresh={fetchOverview}
+              onOpenQuickConnect={() => setQuickConnectOpen(true)}
             />
 
-            <AgentCopilotPanel
+            <PolicyYamlStudioPanel
               activePort={activePort}
               sandboxId={sandboxId}
-              serverHasLlmKey={Boolean(overview?.llmConfiguredOnServer)}
-              costBucket={overview?.enterprise?.innovation?.cost.buckets.find((b) => b.scope === "global")}
-              zh={zh}
-              onAfterTurn={() => void fetchOverview()}
-              onJumpToReplay={(tid) => {
-                setReplayFocusTraceId(tid);
-                setTab("scada_audit");
-              }}
-            />
-          </div>
-        )}
-
-        {/* TAB 2: Real Hardware Serial / Modbus Debugging + PDF Datasheet RAG */}
-        {tab === "hardware" && (
-          <div className="space-y-4">
-            <ManualRagPanel
-              manuals={overview?.enterprise?.manuals ?? []}
+              rules={overview?.policies ?? []}
               zh={zh}
               apiFetch={apiFetch}
-              onRefresh={fetchOverview}
+              onPoliciesSaved={fetchOverview}
             />
 
-            <EnterpriseAssetOnboardingPanel
+            <EnterpriseGovernancePanel
               enterprise={overview?.enterprise}
               zh={zh}
               apiFetch={apiFetch}
               onRefresh={fetchOverview}
             />
+          </div>
+        )}
 
-            {/* Active Serial Port Selector & Live UART/Oscilloscope/XMODEM */}
+        {/* TAB 3: Hardware Workbench (Manual RAG + AI Copilot + Active Serial Port + UART/Oscilloscope) */}
+        {tab === "workbench" && (
+          <div className="space-y-4">
+            {/* Active Serial Port Selector Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0b1018] px-4 py-2.5 font-mono text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <Radio className="h-3.5 w-3.5 text-emerald-400" />
@@ -704,8 +786,33 @@ export function App() {
                 )}
               </div>
               <span className="text-[11px] text-slate-400">
-                {zh ? "支持物理 COM 口热插拔 / 虚拟串口孪生 / XMODEM-CRC 烧录" : "Physical COM / Virtual Twin / XMODEM-CRC"}
+                {zh ? "支持物理 COM 口热插拔 / 虚拟串口孪生" : "Physical COM / Virtual Twin"}
               </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              <div className="xl:col-span-6">
+                <ManualRagPanel
+                  manuals={overview?.enterprise?.manuals ?? []}
+                  zh={zh}
+                  apiFetch={apiFetch}
+                  onRefresh={fetchOverview}
+                />
+              </div>
+              <div className="xl:col-span-6">
+                <AgentCopilotPanel
+                  activePort={activePort}
+                  sandboxId={sandboxId}
+                  serverHasLlmKey={Boolean(overview?.llmConfiguredOnServer)}
+                  costBucket={overview?.enterprise?.innovation?.cost.buckets.find((b) => b.scope === "global")}
+                  zh={zh}
+                  onAfterTurn={() => void fetchOverview()}
+                  onJumpToReplay={(tid) => {
+                    setReplayFocusTraceId(tid);
+                    setTab("lab");
+                  }}
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -716,48 +823,19 @@ export function App() {
                 <OscilloscopePanel samples={activeSamples} zh={zh} />
               </div>
             </div>
-
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-              <div className="xl:col-span-6">
-                <WokwiTwinPanel
-                  port={activePort}
-                  twin={activeTwin}
-                  zh={zh}
-                  onToggleGpioLock={handleToggleGpioLock}
-                  onTriggerEstop={handleTriggerEstop}
-                />
-              </div>
-              <div className="xl:col-span-6">
-                <FirmwareStudioPanel zh={zh} onFlashViaMcp={handleFlashFirmware} />
-              </div>
-            </div>
           </div>
         )}
 
-        {/* TAB 3: YAML Policy-as-Code + IEC 62443 RBAC + Feishu/DingTalk Webhooks + MQTT/Metrics */}
-        {tab === "policies" && (
+        {/* TAB 4: SCADA & Safety Lab (Asset Onboarding + FUXA + Twin + Firmware + Replay + Audit Chain) */}
+        {tab === "lab" && (
           <div className="space-y-4">
-            <PolicyYamlStudioPanel
-              activePort={activePort}
-              sandboxId={sandboxId}
-              rules={overview?.policies ?? []}
-              zh={zh}
-              apiFetch={apiFetch}
-              onPoliciesSaved={fetchOverview}
-            />
-
-            <EnterpriseGovernancePanel
+            <EnterpriseAssetOnboardingPanel
               enterprise={overview?.enterprise}
               zh={zh}
               apiFetch={apiFetch}
               onRefresh={fetchOverview}
             />
-          </div>
-        )}
 
-        {/* TAB 4: Open-Source FUXA SCADA Stack + Innovation Safety Lab + SHA-256 Audit Chain */}
-        {tab === "scada_audit" && (
-          <div className="space-y-4">
             {/* Real Open-Source FUXA SCADA Integration Card */}
             <section className="rounded-xl border border-slate-800 bg-[#0b1018] p-4 font-mono text-xs">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -813,6 +891,21 @@ export function App() {
               />
             )}
 
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              <div className="xl:col-span-6">
+                <WokwiTwinPanel
+                  port={activePort}
+                  twin={activeTwin}
+                  zh={zh}
+                  onToggleGpioLock={handleToggleGpioLock}
+                  onTriggerEstop={handleTriggerEstop}
+                />
+              </div>
+              <div className="xl:col-span-6">
+                <FirmwareStudioPanel zh={zh} onFlashViaMcp={handleFlashFirmware} />
+              </div>
+            </div>
+
             <EnterpriseInnovationPanel
               innovation={overview?.enterprise?.innovation}
               initialTraceId={replayFocusTraceId}
@@ -845,6 +938,15 @@ export function App() {
           </div>
         )}
       </main>
+
+      <QuickConnectWizardModal
+        open={quickConnectOpen}
+        onClose={() => setQuickConnectOpen(false)}
+        sandboxId={sandboxId}
+        apiKey={authToken}
+        zh={zh}
+        apiFetch={apiFetch}
+      />
     </div>
   );
 }

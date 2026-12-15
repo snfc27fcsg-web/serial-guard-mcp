@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { toast } from "sonner";
-import { BookOpen, FileUp, Search, Trash2 } from "lucide-react";
+import { BookOpen, FileUp, Search, Sparkles, Trash2 } from "lucide-react";
 import type { HardwareManualRecord, ManualSearchHit } from "../types";
 
 interface Props {
@@ -96,6 +96,54 @@ export function ManualRagPanel({ manuals, zh, apiFetch, onRefresh }: Props) {
     toast.info(zh ? "已删除手册索引" : "Manual deleted");
   };
 
+  const loadSampleManual = async () => {
+    setUploading(true);
+    try {
+      const sampleMd = `# ESP32 + Modbus PLC 安全控制寄存器参考手册 (示例)
+
+## 1. 核心 Modbus 保持寄存器映射 (4x Holding Registers)
+- **40001** (Fan PWM 占空比): 范围 \`0 ~ 255\`，安全推荐值 \`120 ~ 200\`。当箱体温度 > 38.0°C 时禁止降至 45 以下。
+- **40002** (Thermal Sensor 温度反馈只读): 单位 0.1°C，超过 85.0°C 触发过温保护。
+- **40003** (Main Power Relay 主电源脱扣线圈): 写入 \`0\` 表示切断主电源，属于高危破坏性操作，必须经过 **HITL 人工审批** 方可执行。
+
+## 2. 常见故障码 (Fault Codes)
+- **E-401**: GPIO 物理写保护开关处于 LOCKED 状态，所有写操作将被网关硬件拦截。
+- **E-502**: 5 秒内连续写入超过阈值，写风暴断路器 (Write-Storm Breaker) 已熔断保护。
+`;
+      const base64 = btoa(unescape(encodeURIComponent(sampleMd)));
+      const res = await apiFetch("/api/manuals/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: "ESP32-Modbus-PLC-QuickRef.md",
+          title: "ESP32 + Modbus PLC 安全寄存器手册 (示例)",
+          deviceModel: "ESP32 / Modbus PLC",
+          mimeType: "text/markdown",
+          contentBase64: base64,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        await onRefresh();
+        setQuery("40003");
+        const searchRes = await apiFetch("/api/manuals/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: "40003", limit: 6 }),
+        });
+        const searchData = await searchRes.json();
+        if (searchRes.ok && searchData.ok) {
+          setHits(searchData.hits || []);
+        }
+        toast.success(zh ? "已加载示例 PLC 手册并自动检索 40003 寄存器" : "Loaded sample PLC manual & searched 40003");
+      } else {
+        toast.error(data.error || "Failed to load sample manual");
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
     <section className="rounded-xl border border-slate-800 bg-[#0b1018] p-4 font-mono text-xs">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
@@ -116,6 +164,15 @@ export function ManualRagPanel({ manuals, zh, apiFetch, onRefresh }: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => void loadSampleManual()}
+            className="flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-950/30 px-2.5 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-900/40 disabled:opacity-40"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {zh ? "加载示例手册" : "Load Sample"}
+          </button>
           <input
             value={deviceModel}
             onChange={(e) => setDeviceModel(e.target.value)}
@@ -188,6 +245,20 @@ export function ManualRagPanel({ manuals, zh, apiFetch, onRefresh }: Props) {
                 </button>
               </div>
             ))}
+            {manuals.length === 0 && (
+              <div className="rounded-lg border border-dashed border-slate-800 bg-[#080c14] p-4 text-center text-[11px] text-slate-400">
+                <div>{zh ? "尚未上传任何芯片或 PLC 手册。" : "No manuals indexed yet."}</div>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void loadSampleManual()}
+                  className="mt-2 inline-flex items-center gap-1 rounded border border-cyan-500/50 bg-cyan-600/20 px-2.5 py-1 font-bold text-cyan-200 hover:bg-cyan-600/35"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  {zh ? "一键加载示例 PLC/ESP32 手册并体验检索" : "Load Sample PLC Manual"}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

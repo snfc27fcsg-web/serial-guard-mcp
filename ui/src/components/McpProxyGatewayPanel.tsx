@@ -14,6 +14,7 @@ import {
   X,
   Play,
   Download,
+  Zap,
 } from "lucide-react";
 import type { TrafficEvent, UpstreamMcpStatus } from "../types";
 
@@ -24,6 +25,8 @@ interface Props {
   zh: boolean;
   apiFetch: (url: string, init?: RequestInit) => Promise<Response>;
   onRefresh: () => Promise<void>;
+  onRunDemoTraffic?: () => Promise<void>;
+  onOpenQuickConnect?: () => void;
 }
 
 const VERDICT_BADGE: Record<TrafficEvent["verdict"], string> = {
@@ -34,7 +37,16 @@ const VERDICT_BADGE: Record<TrafficEvent["verdict"], string> = {
   ERROR: "border-slate-600 bg-slate-900 text-slate-300",
 };
 
-export function McpProxyGatewayPanel({ upstreams, traffic, sandboxId, zh, apiFetch, onRefresh }: Props) {
+export function McpProxyGatewayPanel({
+  upstreams,
+  traffic,
+  sandboxId,
+  zh,
+  apiFetch,
+  onRefresh,
+  onRunDemoTraffic,
+  onOpenQuickConnect,
+}: Props) {
   const [showAdd, setShowAdd] = useState(false);
   const [id, setId] = useState("");
   const [name, setName] = useState("");
@@ -547,9 +559,48 @@ export function McpProxyGatewayPanel({ upstreams, traffic, sandboxId, zh, apiFet
               {filteredTraffic.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                    {zh
-                      ? "暂无 MCP 调用流量。连接 Cursor / Claude Desktop / 下方 AI 终端发起任意工具调用，流量将在此毫秒级上屏。"
-                      : "No MCP traffic captured yet. Connect Cursor, Claude Desktop, or use the AI console below."}
+                    <div>
+                      {zh
+                        ? "暂无 MCP 调用流量。连接 Cursor / Claude Desktop 或运行演练，流量将在此毫秒级上屏。"
+                        : "No MCP traffic captured yet. Connect Cursor, Claude Desktop, or run a live demo."}
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (onRunDemoTraffic) {
+                            await onRunDemoTraffic();
+                          } else {
+                            await apiFetch("/api/scenarios/run", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ scenarioId: "safe_cooling" }),
+                            });
+                            await apiFetch("/api/scenarios/run", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ scenarioId: "gcode_hotend_overtemp" }),
+                            });
+                            await onRefresh();
+                            toast.success(zh ? "已生成实时放行/拦截流量样本" : "Generated live ALLOW/DENY traffic samples");
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/50 bg-emerald-600/20 px-3 py-1.5 font-bold text-emerald-200 hover:bg-emerald-600/35"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        {zh ? "运行演练生成实时流量" : "Generate Demo Traffic"}
+                      </button>
+                      {onOpenQuickConnect && (
+                        <button
+                          type="button"
+                          onClick={onOpenQuickConnect}
+                          className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/50 bg-cyan-600/20 px-3 py-1.5 font-bold text-cyan-200 hover:bg-cyan-600/35"
+                        >
+                          <Zap className="h-3.5 w-3.5" />
+                          {zh ? "3 步接入向导" : "Quick Connect Wizard"}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               )}
