@@ -1,4 +1,4 @@
-# SerialGuard MCP v3.0 — 面向具身智能与工业串口的 AI Agent 硬件语义防火墙
+# SerialGuard MCP v5.1 — 面向具身智能与工业串口的 AI Agent 硬件语义防火墙
 
 [![CI](https://github.com/snfc27fcsg-web/serial-guard-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/snfc27fcsg-web/serial-guard-mcp/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
@@ -209,7 +209,7 @@ curl -s -X POST http://localhost:3456/api/policies/dry-run \
 
 ---
 
-## 企业级运维就绪（v3.0 新增）
+## 企业级运维就绪
 
 | 能力 | 端点 / 配置 | 说明 |
 |---|---|---|
@@ -223,7 +223,7 @@ curl -s -X POST http://localhost:3456/api/policies/dry-run \
 | K8s 清单 | `deploy/k8s/deployment.yaml` | Probe、ResourceLimit、Secret、PVC 全配齐 |
 | Dockerfile | 多阶段构建、非 root、tini、内置 HEALTHCHECK | |
 
-> **验证状态说明**：源码运行、健康探针、webhook 告警、dry-run 拦截、E2E 测试均已在本机实测通过。Docker / K8s 部署清单为静态交付——本机未安装 Docker，未经 `docker compose up` 实测。上生产前请先在目标机执行 `docker compose -f docker-compose.prod.yml up --build` 验证镜像构建。
+> **验证状态说明**：源码运行、健康探针、webhook 告警、dry-run 拦截、E2E 测试均已在本机实测通过；Docker 生产镜像已由 GitHub Actions CI 的 `docker-build` 任务构建通过。`docker compose` 一键编排与 K8s 清单尚未在真实环境执行——上生产前请先在目标机执行 `docker compose -f docker-compose.prod.yml up --build` 验证。
 
 ### 快速验收
 

@@ -2,7 +2,7 @@
 
 > SerialGuard MCP 的演进方向。欢迎通过 Issue / PR 参与。
 
-## 近期（v3.x）
+## 近期（v5.x）
 
 - [ ] 发布到 npm，支持 `npx -y serial-guard-mcp --stdio` 一行接入
 - [ ] 行业安全策略模板（化工、电力、水处理、楼宇自控）
