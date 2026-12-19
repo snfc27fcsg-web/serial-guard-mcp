@@ -4,7 +4,7 @@
 
 ## 近期（v5.x）
 
-- [ ] 发布到 npm，支持 `npx -y serial-guard-mcp --stdio` 一行接入
+- [x] 发布到 npm，支持 `npx -y serial-guard-mcp --stdio` 一行接入
 - [ ] 行业安全策略模板（化工、电力、水处理、楼宇自控）
 - [ ] Modbus 设备白名单与横向移动检测
 - [ ] 审计链导出（CSV / 合规报告）

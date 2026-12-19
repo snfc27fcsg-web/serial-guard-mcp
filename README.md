@@ -155,7 +155,7 @@ docker compose --profile observability up -d --build
 }
 ```
 
-> **发布到 npm 后**，可简化为一行：`"command": "npx", "args": ["-y", "serial-guard-mcp", "--stdio"]`。
+> **已发布到 npm**，可简化为一行：`"command": "npx", "args": ["-y", "serial-guard-mcp", "--stdio"]`。
 
 > 接入后对 AI 说：「把冷水机频率拉到 190 Hz」，你会看到它在 `/mcp` 调用时被数字孪生与策略引擎拦截，并给出工程原因。
 
