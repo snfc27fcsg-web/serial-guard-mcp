@@ -47,11 +47,11 @@
     "author": "梁文杰",
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/<your-name>/serial-guard-mcp.git"
+        "url": "git+https://github.com/snfc27fcsg-web/serial-guard-mcp.git"
     },
-    "homepage": "https://github.com/<your-name>/serial-guard-mcp#readme",
+    "homepage": "https://github.com/snfc27fcsg-web/serial-guard-mcp#readme",
     "bugs": {
-        "url": "https://github.com/<your-name>/serial-guard-mcp/issues"
+        "url": "https://github.com/snfc27fcsg-web/serial-guard-mcp/issues"
     },
     "license": "MIT",
     "scripts": {

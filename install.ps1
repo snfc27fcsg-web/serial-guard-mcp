@@ -4,7 +4,7 @@ $ErrorActionPreference = "Stop"
 
 Write-Host "" 
 Write-Host "  SerialGuard MCP — AI Agent 硬件语义防火墙" -ForegroundColor Cyan
-Write-Host "  https://github.com/<your-name>/serial-guard-mcp" -ForegroundColor DarkGray
+Write-Host "  https://github.com/snfc27fcsg-web/serial-guard-mcp" -ForegroundColor DarkGray
 Write-Host ""
 
 Write-Host "==> [1/4] 检查 Node.js 版本（要求 >= 22.5，因使用 node:sqlite）" -ForegroundColor Cyan

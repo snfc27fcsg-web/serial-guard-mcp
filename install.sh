@@ -5,7 +5,7 @@ set -euo pipefail
 
 echo ""
 echo "  SerialGuard MCP — AI Agent 硬件语义防火墙"
-echo "  https://github.com/<your-name>/serial-guard-mcp"
+echo "  https://github.com/snfc27fcsg-web/serial-guard-mcp"
 echo ""
 
 echo "==> [1/4] 检查 Node.js 版本（要求 >= 22.5，因使用 node:sqlite）"

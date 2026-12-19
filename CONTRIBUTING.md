@@ -8,7 +8,7 @@
 - npm >= 10
 
 ```bash
-git clone https://github.com/<your-name>/serial-guard-mcp.git
+git clone https://github.com/snfc27fcsg-web/serial-guard-mcp.git
 cd serial-guard-mcp
 npm install
 npm run dev        # 前端 HMR + 后端 tsx 热重载

@@ -26,6 +26,6 @@
 
 ### 参与方式
 
-- 功能建议 → 提交 [Feature Request](https://github.com/<your-name>/serial-guard-mcp/issues/new?template=feature_request.md)
-- Bug 报告 → 提交 [Bug Report](https://github.com/<your-name>/serial-guard-mcp/issues/new?template=bug_report.md)
+- 功能建议 → 提交 [Feature Request](https://github.com/snfc27fcsg-web/serial-guard-mcp/issues/new?template=feature_request.md)
+- Bug 报告 → 提交 [Bug Report](https://github.com/snfc27fcsg-web/serial-guard-mcp/issues/new?template=bug_report.md)
 - 安全漏洞 → 见 [SECURITY.md](./SECURITY.md)

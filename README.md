@@ -1,6 +1,6 @@
 # SerialGuard MCP v3.0 — 面向具身智能与工业串口的 AI Agent 硬件语义防火墙
 
-[![CI](https://github.com/<your-name>/serial-guard-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/<your-name>/serial-guard-mcp/actions)
+[![CI](https://github.com/snfc27fcsg-web/serial-guard-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/snfc27fcsg-web/serial-guard-mcp/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Node >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen.svg)](https://nodejs.org)
 [![npm](https://img.shields.io/npm/v/serial-guard-mcp.svg)](https://www.npmjs.com/package/serial-guard-mcp)
@@ -91,7 +91,7 @@ docker compose -f docker-compose.prod.yml up -d
 **方式二：源码运行（开发 / 串口设备直连）**
 
 ```bash
-git clone https://github.com/<your-name>/serial-guard-mcp.git
+git clone https://github.com/snfc27fcsg-web/serial-guard-mcp.git
 cd serial-guard-mcp
 npm install
 npm run build
